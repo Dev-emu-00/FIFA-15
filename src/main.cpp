@@ -5,4 +5,4 @@ int main() {
     std::cout << "ARM64 development environment test" << std::endl;
 
     return 0;
-}
+} 
