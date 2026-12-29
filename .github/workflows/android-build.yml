@@ -24,12 +24,13 @@ jobs:
           git checkout --detach FETCH_HEAD
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
 
-      - name: Install Android NDK
+      - name: Install Android NDK and CMake
         run: |
           sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1"
-          yes | sdkmanager --licenses
 
       - name: Configure Android ARM64
         run: |
