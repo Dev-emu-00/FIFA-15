@@ -12,16 +12,26 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
+    private var nativeLoaded = false
 
     companion object {
         private const val PICK_FOLDER = 1001
-
-        init {
-            System.loadLibrary("fifa15_analyzer")
-        }
     }
 
     private external fun analyzeHeader(input: ByteArray): String
+
+    private fun loadNativeEngine(): Boolean {
+        if (nativeLoaded) return true
+
+        return try {
+            System.loadLibrary("fifa15_analyzer")
+            nativeLoaded = true
+            true
+        } catch (e: Throwable) {
+            status.text = "Falha ao carregar motor C++:\n${e.javaClass.simpleName}\n${e.message}"
+            false
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,13 +47,14 @@ class MainActivity : Activity() {
         }
 
         status = TextView(this).apply {
-            text = "Motor de análise aguardando teste."
+            text = "Aplicativo iniciado.\nMotor C++ aguardando teste."
             textSize = 16f
             setPadding(0, 32, 0, 32)
         }
 
         val selectButton = Button(this).apply {
             text = "SELECIONAR PASTA DO JOGO"
+
             setOnClickListener {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                 startActivityForResult(intent, PICK_FOLDER)
@@ -52,14 +63,20 @@ class MainActivity : Activity() {
 
         val testButton = Button(this).apply {
             text = "TESTAR MOTOR C++"
+
             setOnClickListener {
                 try {
+                    if (!loadNativeEngine()) return@setOnClickListener
+
                     val sample = byteArrayOf(
                         0x58, 0x45, 0x58, 0x32
                     )
+
                     status.text = analyzeHeader(sample)
-                } catch (e: Exception) {
-                    status.text = "Erro: ${e.message}"
+
+                } catch (e: Throwable) {
+                    status.text =
+                        "Erro no teste:\n${e.javaClass.simpleName}\n${e.message}"
                 }
             }
         }
@@ -94,15 +111,14 @@ class MainActivity : Activity() {
                     uri,
                     flags
                 )
-            } catch (_: SecurityException) {
-                // A permissão pode já estar concedida.
+            } catch (_: Exception) {
             }
 
             status.text = "Pasta selecionada:\n$uri"
 
             Toast.makeText(
                 this,
-                "Pasta do FIFA 15 selecionada!",
+                "Pasta selecionada!",
                 Toast.LENGTH_SHORT
             ).show()
         }
