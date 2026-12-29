@@ -15,7 +15,13 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PICK_FOLDER = 1001
+
+        init {
+            System.loadLibrary("fifa15_analyzer")
+        }
     }
+
+    private external fun analyzeHeader(input: ByteArray): String
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,12 +37,12 @@ class MainActivity : Activity() {
         }
 
         status = TextView(this).apply {
-            text = "Selecione a pasta do FIFA 15 para começar."
+            text = "Motor de análise aguardando teste."
             textSize = 16f
             setPadding(0, 32, 0, 32)
         }
 
-        val button = Button(this).apply {
+        val selectButton = Button(this).apply {
             text = "SELECIONAR PASTA DO JOGO"
             setOnClickListener {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -44,9 +50,24 @@ class MainActivity : Activity() {
             }
         }
 
+        val testButton = Button(this).apply {
+            text = "TESTAR MOTOR C++"
+            setOnClickListener {
+                try {
+                    val sample = byteArrayOf(
+                        0x58, 0x45, 0x58, 0x32
+                    )
+                    status.text = analyzeHeader(sample)
+                } catch (e: Exception) {
+                    status.text = "Erro: ${e.message}"
+                }
+            }
+        }
+
         layout.addView(title)
         layout.addView(status)
-        layout.addView(button)
+        layout.addView(selectButton)
+        layout.addView(testButton)
 
         setContentView(layout)
     }
@@ -68,12 +89,16 @@ class MainActivity : Activity() {
                 (Intent.FLAG_GRANT_READ_URI_PERMISSION or
                  Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
 
-            contentResolver.takePersistableUriPermission(
-                uri,
-                flags
-            )
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    flags
+                )
+            } catch (_: SecurityException) {
+                // A permissão pode já estar concedida.
+            }
 
-            status.text = "Pasta selecionada!\n\n$uri"
+            status.text = "Pasta selecionada:\n$uri"
 
             Toast.makeText(
                 this,
