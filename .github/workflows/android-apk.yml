@@ -6,13 +6,22 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Baixar projeto
-        uses: actions/checkout@v4
+      - name: Baixar projeto (Git SHA-256)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256
+          git remote add origin https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git
+          git fetch --depth=1 origin main
+          git checkout FETCH_HEAD
 
       - name: Configurar Java
         uses: actions/setup-java@v4
@@ -44,3 +53,5 @@ jobs:
         with:
           name: FIFA15-Analyzer-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
