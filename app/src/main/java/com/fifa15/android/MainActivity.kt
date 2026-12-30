@@ -1,3 +1,4 @@
+
 package com.fifa15.android
 
 import android.app.Activity
@@ -275,14 +276,9 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
 
-            setPadding(
-                dp(10),
-                dp(12),
-                dp(10),
-                dp(12)
-            )
+            setPadding(dp(10), dp(12), dp(10), dp(12))
 
-            background = panel(color, 12, gold)
+            this.background = panel(color, 12, gold)
 
             isClickable = true
             isFocusable = true
@@ -316,12 +312,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
 
-            setPadding(
-                dp(14),
-                dp(24),
-                dp(14),
-                dp(20)
-            )
+            setPadding(dp(14), dp(24), dp(14), dp(20))
         }
 
         val logo = makeText(
@@ -331,12 +322,7 @@ class MainActivity : Activity() {
             true
         )
 
-        logo.setShadowLayer(
-            dp(5).toFloat(),
-            2f,
-            2f,
-            gold
-        )
+        logo.setShadowLayer(dp(5).toFloat(), 2f, 2f, gold)
 
         content.addView(
             logo,
@@ -456,7 +442,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(gold)
 
-            background = panel(
+            this.background = panel(
                 Color.argb(190, 10, 19, 27),
                 10,
                 gold
@@ -509,7 +495,7 @@ class MainActivity : Activity() {
 
             setPadding(dp(18), dp(20), dp(18), dp(20))
 
-            background = panel(
+            this.background = panel(
                 Color.argb(235, 15, 25, 34),
                 18,
                 gold
@@ -622,7 +608,10 @@ class MainActivity : Activity() {
                     )
 
                 if (flags != 0) {
-                    contentResolver.takePersistableUriPermission(uri, flags)
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        flags
+                    )
                 }
 
                 gameFolder = uri
@@ -747,7 +736,7 @@ class MainActivity : Activity() {
         return xexUri
     }
 
-    // NOVO: LER O ARQUIVO XEX COMPLETO
+    // LER O ARQUIVO XEX COMPLETO
 
     private fun readCompleteXex(uri: Uri): ByteArray {
 
@@ -843,8 +832,6 @@ class MainActivity : Activity() {
 
             try {
 
-                // LER TODOS OS BYTES DO ARQUIVO
-
                 val xexBytes = readCompleteXex(selectedXex)
 
                 if (xexBytes.size < 24) {
@@ -852,8 +839,6 @@ class MainActivity : Activity() {
                         "O arquivo default.xex é muito pequeno para uma análise XEX."
                     )
                 }
-
-                // ENVIAR O ARQUIVO COMPLETO PARA O C++
 
                 val result = analyzeHeader(xexBytes)
 
@@ -864,7 +849,6 @@ class MainActivity : Activity() {
                     }
 
                     progress.dismiss()
-
                     showAnalysisDialog(result)
                 }
 
@@ -905,7 +889,7 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // JANELA DA ANÁLISE COM BOTÃO COPIAR TUDO
+    // JANELA DA ANÁLISE
 
     private fun showAnalysisDialog(result: String) {
 
@@ -914,12 +898,7 @@ class MainActivity : Activity() {
             textSize = 14f
             setTextColor(Color.WHITE)
 
-            setPadding(
-                dp(14),
-                dp(12),
-                dp(14),
-                dp(12)
-            )
+            setPadding(dp(14), dp(12), dp(14), dp(12))
 
             gravity = Gravity.START
             setTextIsSelectable(true)
