@@ -7,6 +7,7 @@
 #include <vector>
 #include <algorithm>
 #include <limits>
+#include <cstring>
 
 // ============================================================
 // LEITURA DE VALORES
@@ -38,12 +39,6 @@ static std::string hexValue(uint32_t value) {
     return out.str();
 }
 
-static std::string hexValue64(uint64_t value) {
-    std::ostringstream out;
-    out << "0x" << std::uppercase << std::hex << value;
-    return out.str();
-}
-
 static bool isRangeValid(
     size_t totalSize,
     uint64_t offset,
@@ -72,7 +67,6 @@ static std::string hexPreview(
 
 // ============================================================
 // AES-128
-// Implementacao interna para evitar dependencia externa.
 // ============================================================
 
 static uint8_t gfMultiply(uint8_t a, uint8_t b) {
@@ -155,7 +149,6 @@ static void aesExpandKey(
 
     uint8_t rcon = 1;
     int generated = 16;
-
     uint8_t temp[4];
 
     while (generated < 176) {
@@ -204,14 +197,12 @@ static void aesInverseSubBytes(uint8_t state[16]) {
 static void aesInverseShiftRows(uint8_t state[16]) {
     uint8_t temp;
 
-    // Linha 1: deslocamento para a direita em 1.
     temp = state[13];
     state[13] = state[9];
     state[9] = state[5];
     state[5] = state[1];
     state[1] = temp;
 
-    // Linha 2: deslocamento para a direita em 2.
     temp = state[2];
     state[2] = state[10];
     state[10] = temp;
@@ -220,7 +211,6 @@ static void aesInverseShiftRows(uint8_t state[16]) {
     state[6] = state[14];
     state[14] = temp;
 
-    // Linha 3: deslocamento para a direita em 3.
     temp = state[3];
     state[3] = state[7];
     state[7] = state[11];
@@ -297,7 +287,6 @@ static void aesDecryptBlock(
     }
 }
 
-// AES-CBC: o vetor IV e atualizado a cada bloco.
 static bool aesCbcDecrypt(
     const uint8_t* input,
     uint8_t* output,
@@ -316,9 +305,11 @@ static bool aesCbcDecrypt(
     uint8_t decryptedBlock[16];
 
     for (size_t offset = 0; offset < size; offset += 16) {
-        for (int i = 0; i < 16; ++i) {
-            encryptedBlock[i] = input[offset + i];
-        }
+        std::memcpy(
+            encryptedBlock,
+            input + offset,
+            16
+        );
 
         aesDecryptBlock(
             encryptedBlock,
@@ -331,17 +322,14 @@ static bool aesCbcDecrypt(
                 decryptedBlock[i] ^ iv[i];
         }
 
-        // CBC chaining: o IV recebe o bloco cifrado anterior.
-        for (int i = 0; i < 16; ++i) {
-            iv[i] = encryptedBlock[i];
-        }
+        std::memcpy(iv, encryptedBlock, 16);
     }
 
     return true;
 }
 
 // ============================================================
-// CHAVE RETAIL DO XBOX 360
+// CHAVE RETAIL XBOX 360
 // ============================================================
 
 static const uint8_t RETAIL_SYSTEM_KEY[16] = {
@@ -439,6 +427,8 @@ static bool findFileFormat(
                 return false;
             }
 
+            info.blocks.clear();
+
             for (uint32_t b = 0; b < blockCount; ++b) {
                 const size_t blockOffset =
                     static_cast<size_t>(offset) + 8 + b * 8;
@@ -497,30 +487,31 @@ static bool reconstructBasicImage(
         return false;
     }
 
-    const size_t security =
-        static_cast<size_t>(info.securityOffset);
-
-    // A chave AES armazenada no XEX e uma chave de sessao
-    // criptografada pela chave do sistema.
-    const uint8_t* encryptedSessionKey =
-        fileData + security + 0x150;
-
     uint8_t sessionKey[16] = {};
-    uint8_t keyIv[16] = {};
 
-    if (!aesCbcDecrypt(
-        encryptedSessionKey,
-        sessionKey,
-        16,
-        RETAIL_SYSTEM_KEY,
-        keyIv
-    )) {
-        error = "Falha ao derivar a chave AES de sessao.";
-        return false;
+    // Derivar chave de sessao somente quando AES esta ativo.
+    if (info.encryptionType == 1) {
+        const size_t security =
+            static_cast<size_t>(info.securityOffset);
+
+        const uint8_t* encryptedSessionKey =
+            fileData + security + 0x150;
+
+        uint8_t keyIv[16] = {};
+
+        if (!aesCbcDecrypt(
+            encryptedSessionKey,
+            sessionKey,
+            16,
+            RETAIL_SYSTEM_KEY,
+            keyIv
+        )) {
+            error = "Falha ao derivar a chave AES de sessao.";
+            return false;
+        }
     }
 
     uint64_t totalDataSize = 0;
-    uint64_t totalZeroSize = 0;
     uint64_t totalOutputSize = 0;
 
     for (const BasicBlock& block : info.blocks) {
@@ -533,20 +524,13 @@ static bool reconstructBasicImage(
             return false;
         }
 
-        if (totalZeroSize >
-            std::numeric_limits<uint64_t>::max() - zeros) {
-            error = "Overflow no preenchimento.";
-            return false;
-        }
-
-        if (totalOutputSize >
-            std::numeric_limits<uint64_t>::max() - data - zeros) {
+        if (data + zeros >
+            std::numeric_limits<uint64_t>::max() - totalOutputSize) {
             error = "Overflow no tamanho final.";
             return false;
         }
 
         totalDataSize += data;
-        totalZeroSize += zeros;
         totalOutputSize += data + zeros;
     }
 
@@ -570,16 +554,16 @@ static bool reconstructBasicImage(
         return false;
     }
 
-    for (const BasicBlock& block : info.blocks) {
-        if (block.dataSize % 16 != 0) {
-            error = "Um bloco possui tamanho incompatível com AES-CBC.";
-            return false;
+    if (info.encryptionType == 1) {
+        for (const BasicBlock& block : info.blocks) {
+            if (block.dataSize % 16 != 0) {
+                error = "Um bloco possui tamanho incompatível com AES-CBC.";
+                return false;
+            }
         }
     }
 
     try {
-        // A imagem e inicializada com zeros.
-        // Os campos zeroSize permanecem preenchidos com zero.
         image.assign(info.imageSize, 0);
     }
     catch (...) {
@@ -590,30 +574,41 @@ static bool reconstructBasicImage(
     uint64_t sourceOffset = info.imageDataOffset;
     uint64_t destinationOffset = 0;
 
-    // O IV e criado uma unica vez.
-    // O encadeamento CBC continua entre todos os blocos BASIC.
+    // O IV CBC permanece contínuo entre os blocos BASIC.
     uint8_t iv[16] = {};
 
-    for (size_t i = 0; i < info.blocks.size(); ++i) {
-        const BasicBlock& block = info.blocks[i];
-
+    for (const BasicBlock& block : info.blocks) {
         if (block.dataSize != 0) {
-            if (!aesCbcDecrypt(
-                fileData + static_cast<size_t>(sourceOffset),
-                image.data() + static_cast<size_t>(destinationOffset),
-                block.dataSize,
-                sessionKey,
-                iv
-            )) {
-                error = "Falha na descriptografia do bloco BASIC.";
-                image.clear();
-                return false;
+            const uint8_t* source =
+                fileData + static_cast<size_t>(sourceOffset);
+
+            uint8_t* destination =
+                image.data() + static_cast<size_t>(destinationOffset);
+
+            if (info.encryptionType == 1) {
+                if (!aesCbcDecrypt(
+                    source,
+                    destination,
+                    block.dataSize,
+                    sessionKey,
+                    iv
+                )) {
+                    error = "Falha na descriptografia do bloco BASIC.";
+                    image.clear();
+                    return false;
+                }
+            } else {
+                std::memcpy(
+                    destination,
+                    source,
+                    block.dataSize
+                );
             }
         }
 
         sourceOffset += block.dataSize;
 
-        // O preenchimento zero ja existe na imagem.
+        // zeroSize permanece preenchido com zeros.
         destinationOffset +=
             static_cast<uint64_t>(block.dataSize) +
             block.zeroSize;
@@ -648,11 +643,7 @@ static bool validatePeImage(
 
     const uint32_t peOffset = readLE32(image.data() + 0x3C);
 
-    if (!isRangeValid(
-        image.size(),
-        peOffset,
-        4
-    )) {
+    if (!isRangeValid(image.size(), peOffset, 4)) {
         details = "Offset do cabecalho PE fora da imagem.";
         return false;
     }
@@ -771,8 +762,6 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
     report << "Formato: Xbox 360 XEX2\n";
     report << "Bytes recebidos: " << size << "\n\n";
 
-    // CABECALHO PRINCIPAL
-
     report << "=== CABECALHO PRINCIPAL ===\n";
     report << "Assinatura: XEX2\n";
     report << "Flags: " << hexValue(moduleFlags) << "\n";
@@ -780,8 +769,6 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
     report << "Reservado: " << hexValue(reserved) << "\n";
     report << "Offset de seguranca: " << hexValue(securityOffset) << "\n";
     report << "Cabecalhos opcionais: " << optionalCount << "\n";
-
-    // TABELA OPCIONAL
 
     const uint64_t tableEnd =
         24ULL + static_cast<uint64_t>(optionalCount) * 8ULL;
@@ -846,8 +833,6 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
         }
     }
 
-    // SEGURANCA
-
     XexInfo info;
 
     info.imageDataOffset = imageDataOffset;
@@ -855,7 +840,7 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
 
     report << "\n=== ESTRUTURA DE SEGURANCA ===\n";
 
-    bool securityValid =
+    const bool securityValid =
         isRangeValid(size, securityOffset, 0x184);
 
     if (securityValid) {
@@ -957,18 +942,11 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
         report << "Cabecalho de seguranca incompleto.\n";
     }
 
-    // FILE_FORMAT
-
     report << "\n=== FORMATO DO ARQUIVO ===\n";
 
     const bool formatFound =
         optionalValid &&
-        findFileFormat(
-            data,
-            size,
-            optionalCount,
-            info
-        );
+        findFileFormat(data, size, optionalCount, info);
 
     if (formatFound) {
         report << "FILE_FORMAT encontrado.\n";
@@ -1030,8 +1008,6 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
         report << "FILE_FORMAT nao encontrado ou incompleto.\n";
     }
 
-    // RECONSTRUCAO
-
     report << "\n=== RECONSTRUCAO DA IMAGEM ===\n";
 
     if (!securityValid) {
@@ -1081,13 +1057,8 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
                 report << "Resultado: imagem reconstruida, "
                        << "mas PE nao validado.\n";
             }
-
-            // A imagem reconstruida ainda permanece em memoria
-            // durante esta analise. Nenhum arquivo e gravado.
         }
     }
-
-    // DADOS DA IMAGEM
 
     report << "\n=== DADOS DA IMAGEM ===\n";
 
@@ -1109,11 +1080,8 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
            << "\n";
 
     report << "Analise de metadados concluida.\n";
-
     report << "Reconstrucao BASIC AES: implementada.\n";
-
     report << "LZX e DELTA: ainda nao implementados.\n";
-
     report << "XenonRecomp: ainda nao executado.\n";
 
     report << "\nAVISO:\n";
@@ -1130,4 +1098,165 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
     const std::string result = report.str();
 
     return env->NewStringUTF(result.c_str());
+}
+
+// ============================================================
+// NOVA FUNCAO JNI: RECONSTRUIR E DEVOLVER A IMAGEM PE
+// ============================================================
+
+extern "C"
+JNIEXPORT jbyteArray JNICALL
+Java_com_fifa15_android_MainActivity_reconstructImage(
+    JNIEnv* env,
+    jobject,
+    jbyteArray input
+) {
+    if (input == nullptr) {
+        return nullptr;
+    }
+
+    const jsize inputSize = env->GetArrayLength(input);
+
+    if (inputSize < 24) {
+        return nullptr;
+    }
+
+    jbyte* bytes =
+        env->GetByteArrayElements(input, nullptr);
+
+    if (bytes == nullptr) {
+        return nullptr;
+    }
+
+    jbyteArray result = nullptr;
+
+    try {
+        const uint8_t* data =
+            reinterpret_cast<const uint8_t*>(bytes);
+
+        const size_t size =
+            static_cast<size_t>(inputSize);
+
+        if (readBE32(data) != 0x58455832) {
+            throw std::runtime_error("Assinatura XEX2 invalida.");
+        }
+
+        const uint32_t imageDataOffset =
+            readBE32(data + 8);
+
+        const uint32_t securityOffset =
+            readBE32(data + 16);
+
+        const uint32_t optionalCount =
+            readBE32(data + 20);
+
+        if (optionalCount > 8192) {
+            throw std::runtime_error("Quantidade de cabecalhos opcionais invalida.");
+        }
+
+        if (!isRangeValid(size, securityOffset, 0x184)) {
+            throw std::runtime_error("Cabecalho de seguranca incompleto.");
+        }
+
+        XexInfo info;
+
+        info.imageDataOffset = imageDataOffset;
+        info.securityOffset = securityOffset;
+
+        const size_t security =
+            static_cast<size_t>(securityOffset);
+
+        info.imageSize =
+            readBE32(data + security + 4);
+
+        info.pageCount =
+            readBE32(data + security + 0x180);
+
+        if (!findFileFormat(
+            data,
+            size,
+            optionalCount,
+            info
+        )) {
+            throw std::runtime_error("FILE_FORMAT nao encontrado ou invalido.");
+        }
+
+        if (info.compressionType != 1) {
+            throw std::runtime_error("Este arquivo nao usa compressao BASIC.");
+        }
+
+        if (info.encryptionType > 1) {
+            throw std::runtime_error("Tipo de criptografia nao suportado.");
+        }
+
+        std::vector<uint8_t> reconstructed;
+        std::string error;
+
+        if (!reconstructBasicImage(
+            data,
+            size,
+            info,
+            reconstructed,
+            error
+        )) {
+            throw std::runtime_error(error);
+        }
+
+        std::string peDetails;
+
+        if (!validatePeImage(reconstructed, peDetails)) {
+            throw std::runtime_error(
+                std::string("Imagem reconstruida, mas PE nao validado: ") +
+                peDetails
+            );
+        }
+
+        if (reconstructed.size() >
+            static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+            throw std::runtime_error("Imagem grande demais para retornar ao Android.");
+        }
+
+        result = env->NewByteArray(
+            static_cast<jsize>(reconstructed.size())
+        );
+
+        if (result == nullptr) {
+            throw std::runtime_error("Nao foi possivel alocar o array JNI.");
+        }
+
+        env->SetByteArrayRegion(
+            result,
+            0,
+            static_cast<jsize>(reconstructed.size()),
+            reinterpret_cast<const jbyte*>(reconstructed.data())
+        );
+
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            env->DeleteLocalRef(result);
+            result = nullptr;
+        }
+
+    } catch (const std::exception&) {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+
+        result = nullptr;
+
+    } catch (...) {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+
+        result = nullptr;
+    }
+
+    env->ReleaseByteArrayElements(
+        input,
+        bytes,
+        JNI_ABORT
+    );
+
+    return result;
 }
