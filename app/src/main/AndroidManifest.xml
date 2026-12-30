@@ -9,6 +9,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:label="FIFA 15"
             android:exported="true">
 
             <intent-filter>
