@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22.1)
 
-project(FIFA15Analyzer LANGUAGES CXX)
+project(FIFA15 LANGUAGES CXX)
 
 add_library(
     fifa15_analyzer
