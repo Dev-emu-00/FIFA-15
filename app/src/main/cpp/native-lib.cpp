@@ -250,9 +250,9 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
                 if (dataSize == 0xFF) {
                     previewLength = 32;
                 } else {
-                    previewLength = std::min(
+                    previewLength = std::min<uint64_t>(
                         static_cast<uint64_t>(dataSize),
-                        32ULL
+                        static_cast<uint64_t>(32)
                     );
                 }
 
@@ -272,7 +272,10 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
                         externalOffset;
 
                     const uint64_t actualLength =
-                        std::min(previewLength, available);
+                        std::min<uint64_t>(
+                            previewLength,
+                            available
+                        );
 
                     if (isRangeValid(
                         static_cast<size_t>(size),
