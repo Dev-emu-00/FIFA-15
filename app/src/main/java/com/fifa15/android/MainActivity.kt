@@ -22,6 +22,19 @@ import android.widget.*
 
 class MainActivity : Activity() {
 
+    companion object {
+        val nativeLibraryLoaded: Boolean = try {
+            System.loadLibrary("fifa15")
+            true
+        } catch (e: UnsatisfiedLinkError) {
+            false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    external fun analyzeHeader(input: ByteArray): String
+
     private val prefs by lazy {
         getSharedPreferences("FIFA15", Context.MODE_PRIVATE)
     }
@@ -125,8 +138,6 @@ class MainActivity : Activity() {
             canvas.drawRect(0f, 0f, w, h, paint)
             paint.shader = null
 
-            // Iluminação
-
             paint.color = Color.WHITE
             paint.alpha = 220
 
@@ -160,8 +171,6 @@ class MainActivity : Activity() {
                 )
             }
 
-            // Arquibancadas
-
             paint.color = Color.rgb(40, 49, 58)
             paint.alpha = 180
 
@@ -191,8 +200,6 @@ class MainActivity : Activity() {
                 )
             }
 
-            // Gramado
-
             paint.shader = LinearGradient(
                 0f,
                 h * 0.55f,
@@ -212,8 +219,6 @@ class MainActivity : Activity() {
             )
 
             paint.shader = null
-
-            // Marcações do campo
 
             paint.color = Color.WHITE
             paint.alpha = 65
@@ -366,8 +371,6 @@ class MainActivity : Activity() {
 
         content.addView(slogan)
 
-        // MENU HORIZONTAL
-
         val horizontal = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
         }
@@ -400,13 +403,13 @@ class MainActivity : Activity() {
                             showMessage(
                                 "FIFA 15",
                                 "Arquivos principais encontrados.\n\n" +
-                                "O runtime Xbox 360 ainda precisa ser integrado."
+                                    "O runtime Xbox 360 ainda precisa ser integrado."
                             )
                         } else {
                             showMessage(
                                 "FIFA 15",
                                 "Não foi possível confirmar os arquivos do jogo. " +
-                                "Use Adicionar Arquivo para selecionar a pasta correta."
+                                    "Use Adicionar Arquivo para selecionar a pasta correta."
                             )
                         }
                     }
@@ -425,7 +428,7 @@ class MainActivity : Activity() {
                     {
                         showMessage(
                             "Configurações",
-                            "Configurações gráficas e de áudio."
+                            checkNativeLibrary()
                         )
                     }
                 }
@@ -569,29 +572,15 @@ class MainActivity : Activity() {
         }
 
         panelLayout.addView(
-            makeText(
-                "EA SPORTS",
-                35f,
-                gold,
-                true
-            )
+            makeText("EA SPORTS", 35f, gold, true)
         )
 
         panelLayout.addView(
-            makeText(
-                "FIFA 15",
-                42f,
-                Color.WHITE,
-                true
-            )
+            makeText("FIFA 15", 42f, Color.WHITE, true)
         )
 
         panelLayout.addView(
-            makeText(
-                "━━━━━━━━━━━━━━━━",
-                15f,
-                gold
-            )
+            makeText("━━━━━━━━━━━━━━━━", 15f, gold)
         )
 
         panelLayout.addView(
@@ -669,8 +658,8 @@ class MainActivity : Activity() {
         ).apply {
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
             )
         }
 
@@ -686,13 +675,9 @@ class MainActivity : Activity() {
         ).apply {
             type = "*/*"
 
-            addCategory(
-                Intent.CATEGORY_OPENABLE
-            )
+            addCategory(Intent.CATEGORY_OPENABLE)
 
-            addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
         startActivityForResult(intent, 101)
@@ -706,11 +691,7 @@ class MainActivity : Activity() {
         resultCode: Int,
         data: Intent?
     ) {
-        super.onActivityResult(
-            requestCode,
-            resultCode,
-            data
-        )
+        super.onActivityResult(requestCode, resultCode, data)
 
         if (resultCode != RESULT_OK || data?.data == null) {
             return
@@ -719,13 +700,12 @@ class MainActivity : Activity() {
         val uri = data.data!!
 
         try {
-
             if (requestCode == 100) {
 
                 val flags = data.flags and (
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
 
                 if (flags != 0) {
                     contentResolver.takePersistableUriPermission(
@@ -737,10 +717,7 @@ class MainActivity : Activity() {
                 gameFolder = uri
 
                 prefs.edit()
-                    .putString(
-                        "game_folder",
-                        uri.toString()
-                    )
+                    .putString("game_folder", uri.toString())
                     .apply()
 
                 try {
@@ -756,12 +733,11 @@ class MainActivity : Activity() {
                 showMessage(
                     "Arquivo selecionado",
                     "Arquivo:\n$uri\n\n" +
-                    "O arquivo foi selecionado, mas ainda não foi carregado pelo runtime."
+                        "O arquivo foi selecionado, mas ainda não foi carregado pelo runtime."
                 )
             }
 
         } catch (e: Exception) {
-
             showMessage(
                 "Erro",
                 e.message ?: "Não foi possível selecionar a pasta."
@@ -775,8 +751,7 @@ class MainActivity : Activity() {
 
         val uri = gameFolder ?: return
 
-        val documentId =
-            DocumentsContract.getTreeDocumentId(uri)
+        val documentId = DocumentsContract.getTreeDocumentId(uri)
 
         val childrenUri =
             DocumentsContract.buildChildDocumentsUriUsingTree(
@@ -811,9 +786,21 @@ class MainActivity : Activity() {
             found.any {
                 it.equals("default.xex", true)
             } &&
-            found.any {
-                it.equals("data", true)
-            }
+                found.any {
+                    it.equals("data", true)
+                }
+    }
+
+    // VERIFICAÇÃO DA BIBLIOTECA NATIVA
+
+    private fun checkNativeLibrary(): String {
+        return if (nativeLibraryLoaded) {
+            "Biblioteca nativa libfifa15.so carregada com sucesso.\n\n" +
+                "Arquitetura esperada: ARM64."
+        } else {
+            "Erro: biblioteca libfifa15.so não encontrada.\n\n" +
+                "Verifique a compilação C++ e a inclusão no APK."
+        }
     }
 
     // MENSAGENS
@@ -833,6 +820,10 @@ class MainActivity : Activity() {
 
     @Deprecated("Compatibilidade Android")
     override fun onBackPressed() {
-        finish()
+        if (showingFolderScreen) {
+            finish()
+        } else {
+            showFolderScreen()
+        }
     }
 }
