@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <string>
 #include <algorithm>
+#include <limits>
 
 static uint16_t readBE16(const uint8_t* data, size_t offset) {
     return (static_cast<uint16_t>(data[offset]) << 8) |
@@ -20,8 +21,25 @@ static uint32_t readBE32(const uint8_t* data, size_t offset) {
 
 static std::string hexValue(uint32_t value) {
     std::ostringstream out;
-    out << "0x" << std::uppercase << std::hex
-        << std::setw(8) << std::setfill('0') << value;
+
+    out << "0x"
+        << std::uppercase
+        << std::hex
+        << std::setw(8)
+        << std::setfill('0')
+        << value;
+
+    return out.str();
+}
+
+static std::string hexValue64(uint64_t value) {
+    std::ostringstream out;
+
+    out << "0x"
+        << std::uppercase
+        << std::hex
+        << value;
+
     return out.str();
 }
 
@@ -41,10 +59,14 @@ static std::string hexPreview(
     std::ostringstream out;
 
     for (size_t i = 0; i < size; i++) {
-        if (i > 0) out << " ";
+        if (i > 0) {
+            out << " ";
+        }
 
-        out << std::uppercase << std::hex
-            << std::setw(2) << std::setfill('0')
+        out << std::uppercase
+            << std::hex
+            << std::setw(2)
+            << std::setfill('0')
             << static_cast<unsigned int>(data[i]);
     }
 
@@ -52,14 +74,17 @@ static std::string hexPreview(
 }
 
 static std::string describeOptionalHeader(uint32_t sizeClass) {
-    if (sizeClass == 0x00)
+    if (sizeClass == 0x00) {
         return "Valor de 32 bits armazenado diretamente";
+    }
 
-    if (sizeClass == 0x01)
+    if (sizeClass == 0x01) {
         return "Valor inline (4 bytes)";
+    }
 
-    if (sizeClass == 0xFF)
+    if (sizeClass == 0xFF) {
         return "Estrutura externa de tamanho variavel";
+    }
 
     return "Estrutura externa de tamanho fixo";
 }
@@ -100,6 +125,8 @@ static const char* describeRegion(uint32_t region) {
     }
 }
 
+// ANALISE DO CABECALHO DE FORMATO
+
 static std::string analyzeFileFormat(
     const uint8_t* data,
     size_t size,
@@ -119,36 +146,49 @@ static std::string analyzeFileFormat(
     bool found = false;
 
     for (uint32_t i = 0; i < optionalCount; i++) {
+
         const size_t entryOffset = 24 + i * 8;
 
         const uint32_t key = readBE32(data, entryOffset);
+
         const uint32_t headerId = key >> 8;
         const uint32_t sizeClass = key & 0xFF;
 
-        if (headerId != 0x000003FF) {
+        // CORRECAO:
+        // O ID E 0x03, NAO A CHAVE COMPLETA 0x000003FF.
+
+        if (headerId != 0x00000003) {
             continue;
         }
 
         found = true;
 
-        out << "Cabecalho identificado: 0x000003FF\n";
-        out << "Classe de tamanho: " << hexValue(sizeClass) << "\n";
+        out << "Cabecalho identificado: FILE_FORMAT (ID 0x03)\n";
+
+        out << "Chave completa: "
+            << hexValue(key) << "\n";
+
+        out << "Classe de tamanho: "
+            << hexValue(sizeClass) << "\n";
 
         if (sizeClass != 0xFF) {
             out << "Erro: classe inesperada para o formato do arquivo.\n";
             continue;
         }
 
-        const uint32_t offset = readBE32(data, entryOffset + 4);
+        const uint32_t offset =
+            readBE32(data, entryOffset + 4);
 
-        out << "Offset da estrutura: " << hexValue(offset) << "\n";
+        out << "Offset da estrutura: "
+            << hexValue(offset) << "\n";
 
         if (!isRangeValid(size, offset, 8)) {
             out << "Estrutura incompleta nos bytes recebidos.\n";
             continue;
         }
 
-        const uint32_t infoSize = readBE32(data, offset);
+        const uint32_t infoSize =
+            readBE32(data, offset);
 
         out << "Tamanho das informacoes: "
             << infoSize << " bytes\n";
@@ -170,6 +210,8 @@ static std::string analyzeFileFormat(
         const uint16_t compressionType =
             readBE16(data, offset + 6);
 
+        out << "\n--- CONFIGURACAO ---\n";
+
         out << "Tipo de criptografia: "
             << encryptionType << "\n";
 
@@ -182,23 +224,31 @@ static std::string analyzeFileFormat(
         out << "Descricao: "
             << describeCompression(compressionType) << "\n";
 
+        if (encryptionType > 1) {
+            out << "Aviso: tipo de criptografia ainda nao suportado.\n";
+        }
+
         if (compressionType == 0) {
+
             out << "\nImagem declarada sem compressao.\n";
         }
         else if (compressionType == 1) {
 
             out << "\n--- BLOCOS DE COMPRESSAO BASIC ---\n";
 
-            const uint32_t blockCount = (infoSize - 8) / 8;
+            const uint32_t blockDataBytes = infoSize - 8;
 
-            const uint32_t remainingBytes = (infoSize - 8) % 8;
+            const uint32_t blockCount =
+                blockDataBytes / 8;
+
+            const uint32_t remainingBytes =
+                blockDataBytes % 8;
 
             out << "Quantidade de blocos: "
                 << blockCount << "\n";
 
-            uint64_t totalDataSize = 0;
-            uint64_t totalZeroSize = 0;
-            uint64_t totalOutputSize = 0;
+            out << "Bytes restantes: "
+                << remainingBytes << "\n";
 
             if (blockCount == 0) {
                 out << "Erro: nenhum bloco encontrado.\n";
@@ -210,21 +260,49 @@ static std::string analyzeFileFormat(
                 continue;
             }
 
+            uint64_t totalDataSize = 0;
+            uint64_t totalZeroSize = 0;
+            uint64_t totalOutputSize = 0;
+
+            bool overflowDetected = false;
+
             for (uint32_t b = 0; b < blockCount; b++) {
 
-                const size_t blockOffset =
-                    static_cast<size_t>(offset) + 8 + b * 8;
+                const uint64_t blockOffset =
+                    static_cast<uint64_t>(offset) +
+                    8ULL +
+                    static_cast<uint64_t>(b) * 8ULL;
+
+                if (!isRangeValid(size, blockOffset, 8)) {
+                    out << "Erro: bloco fora dos dados recebidos.\n";
+                    overflowDetected = true;
+                    break;
+                }
 
                 const uint32_t dataSize =
-                    readBE32(data, blockOffset);
+                    readBE32(data, static_cast<size_t>(blockOffset));
 
                 const uint32_t zeroSize =
-                    readBE32(data, blockOffset + 4);
+                    readBE32(data, static_cast<size_t>(blockOffset + 4));
+
+                const uint64_t outputSize =
+                    static_cast<uint64_t>(dataSize) + zeroSize;
+
+                if (totalDataSize >
+                    std::numeric_limits<uint64_t>::max() - dataSize ||
+                    totalZeroSize >
+                    std::numeric_limits<uint64_t>::max() - zeroSize ||
+                    totalOutputSize >
+                    std::numeric_limits<uint64_t>::max() - outputSize) {
+
+                    out << "Erro: estouro numerico nos tamanhos.\n";
+                    overflowDetected = true;
+                    break;
+                }
 
                 totalDataSize += dataSize;
                 totalZeroSize += zeroSize;
-                totalOutputSize +=
-                    static_cast<uint64_t>(dataSize) + zeroSize;
+                totalOutputSize += outputSize;
 
                 out << "\nBloco " << (b + 1) << "\n";
 
@@ -237,8 +315,12 @@ static std::string analyzeFileFormat(
                     << hexValue(zeroSize) << ")\n";
 
                 out << "Saida do bloco: "
-                    << (static_cast<uint64_t>(dataSize) + zeroSize)
-                    << " bytes\n";
+                    << outputSize << " bytes\n";
+            }
+
+            if (overflowDetected) {
+                out << "\nAnalise dos blocos interrompida.\n";
+                continue;
             }
 
             out << "\n--- RESUMO DA COMPRESSAO ---\n";
@@ -252,44 +334,45 @@ static std::string analyzeFileFormat(
             out << "Tamanho descomprimido calculado: "
                 << totalOutputSize << " bytes\n";
 
-            out << "Tamanho descomprimido hexadecimal: "
-                << "0x" << std::uppercase << std::hex
-                << totalOutputSize << std::dec << "\n";
+            out << "Tamanho hexadecimal: "
+                << hexValue64(totalOutputSize) << "\n";
 
             if (remainingBytes != 0) {
-                out << "Aviso: existem "
-                    << remainingBytes
-                    << " bytes residuais na estrutura.\n";
+                out << "Aviso: estrutura possui bytes residuais.\n";
             }
 
             if (imageSize != 0) {
-                out << "\nComparacao com o tamanho da imagem:\n";
+
+                out << "\n--- COMPARACAO COM A IMAGEM ---\n";
 
                 out << "Tamanho declarado: "
                     << imageSize << " bytes\n";
 
+                out << "Tamanho calculado: "
+                    << totalOutputSize << " bytes\n";
+
                 if (totalOutputSize == imageSize) {
                     out << "Resultado: tamanhos iguais.\n";
-                } else {
+                }
+                else {
                     out << "Resultado: tamanhos diferentes.\n";
                     out << "A diferenca precisa ser investigada.\n";
                 }
             }
         }
         else if (compressionType == 2) {
+
             out << "\nCompressao NORMAL (LZX) identificada.\n";
-            out << "A interpretacao dos blocos LZX ainda nao foi implementada.\n";
+            out << "Interpretacao dos blocos LZX ainda nao implementada.\n";
         }
         else if (compressionType == 3) {
+
             out << "\nCompressao DELTA identificada.\n";
             out << "Interpretacao diferencial ainda nao implementada.\n";
         }
         else {
-            out << "\nTipo de compressao desconhecido.\n";
-        }
 
-        if (encryptionType > 1) {
-            out << "\nAviso: tipo de criptografia nao suportado pelo analisador.\n";
+            out << "\nTipo de compressao desconhecido.\n";
         }
     }
 
@@ -308,7 +391,9 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
     jbyteArray input
 ) {
     if (input == nullptr) {
-        return env->NewStringUTF("Erro: arquivo nao recebido.");
+        return env->NewStringUTF(
+            "Erro: arquivo nao recebido."
+        );
     }
 
     const jsize size = env->GetArrayLength(input);
@@ -319,7 +404,8 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
         );
     }
 
-    jbyte* bytes = env->GetByteArrayElements(input, nullptr);
+    jbyte* bytes =
+        env->GetByteArrayElements(input, nullptr);
 
     if (bytes == nullptr) {
         return env->NewStringUTF(
@@ -335,7 +421,12 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
     const uint32_t magic = readBE32(data, 0);
 
     if (magic != 0x58455832) {
-        env->ReleaseByteArrayElements(input, bytes, JNI_ABORT);
+
+        env->ReleaseByteArrayElements(
+            input,
+            bytes,
+            JNI_ABORT
+        );
 
         return env->NewStringUTF(
             "Formato invalido: assinatura XEX2 nao encontrada."
@@ -349,19 +440,24 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
     const uint32_t optionalCount = readBE32(data, 20);
 
     report << "FIFA 15 - Analisador XEX2\n\n";
+
     report << "Formato: Xbox 360 XEX2\n";
     report << "Bytes recebidos: " << size << "\n\n";
 
     // CABECALHO PRINCIPAL
 
     report << "=== CABECALHO PRINCIPAL ===\n";
+
     report << "Assinatura: XEX2\n";
-    report << "Flags: " << hexValue(moduleFlags) << "\n";
+
+    report << "Flags: "
+           << hexValue(moduleFlags) << "\n";
 
     report << "Offset dos dados da imagem: "
            << hexValue(imageDataOffset) << "\n";
 
-    report << "Reservado: " << hexValue(reserved) << "\n";
+    report << "Reservado: "
+           << hexValue(reserved) << "\n";
 
     report << "Offset de seguranca: "
            << hexValue(securityOffset) << "\n";
@@ -387,8 +483,12 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
     bool anyFlag = false;
 
     for (int i = 0; i < 8; i++) {
+
         if ((moduleFlags & (1u << i)) != 0) {
-            report << "- " << flagNames[i] << "\n";
+
+            report << "- "
+                   << flagNames[i] << "\n";
+
             anyFlag = true;
         }
     }
@@ -397,38 +497,54 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
         report << "Nenhuma flag conhecida ativada.\n";
     }
 
-    // TABELA OPCIONAL
+    // CABECALHOS OPCIONAIS
 
     report << "\n=== CABECALHOS OPCIONAIS ===\n";
 
     const uint64_t tableEnd =
-        24ULL + static_cast<uint64_t>(optionalCount) * 8ULL;
+        24ULL +
+        static_cast<uint64_t>(optionalCount) * 8ULL;
 
     const bool optionalTableValid =
         optionalCount <= 8192 &&
         tableEnd <= static_cast<uint64_t>(size);
 
     if (!optionalTableValid) {
+
         report << "Tabela incompleta ou fora dos dados recebidos.\n";
-        report << "Entradas declaradas: " << optionalCount << "\n";
-        report << "Bytes necessarios: " << tableEnd << "\n";
-    } else {
+
+        report << "Entradas declaradas: "
+               << optionalCount << "\n";
+
+        report << "Bytes necessarios: "
+               << tableEnd << "\n";
+    }
+    else {
 
         for (uint32_t i = 0; i < optionalCount; i++) {
 
-            const size_t entryOffset = 24 + i * 8;
+            const size_t entryOffset =
+                24 + static_cast<size_t>(i) * 8;
 
-            const uint32_t key = readBE32(data, entryOffset);
-            const uint32_t value = readBE32(data, entryOffset + 4);
+            const uint32_t key =
+                readBE32(data, entryOffset);
+
+            const uint32_t value =
+                readBE32(data, entryOffset + 4);
 
             const uint32_t headerId = key >> 8;
             const uint32_t sizeClass = key & 0xFF;
 
             report << "\n--------------------------------\n";
-            report << "Entrada " << (i + 1) << "\n";
 
-            report << "Chave: " << hexValue(key) << "\n";
-            report << "ID: " << hexValue(headerId) << "\n";
+            report << "Entrada "
+                   << (i + 1) << "\n";
+
+            report << "Chave: "
+                   << hexValue(key) << "\n";
+
+            report << "ID: "
+                   << hexValue(headerId) << "\n";
 
             report << "Classe de tamanho: "
                    << hexValue(sizeClass) << "\n";
@@ -437,11 +553,14 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
                    << hexValue(value) << "\n";
 
             report << "Armazenamento: "
-                   << describeOptionalHeader(sizeClass) << "\n";
+                   << describeOptionalHeader(sizeClass)
+                   << "\n";
 
             if (sizeClass == 0x00 || sizeClass == 0x01) {
+
                 report << "Valor inline: "
                        << hexValue(value) << "\n";
+
                 continue;
             }
 
@@ -452,6 +571,7 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
             if (sizeClass == 0xFF) {
 
                 if (!isRangeValid(size, externalOffset, 4)) {
+
                     report << "Estado: cabecalho de tamanho fora dos dados recebidos.\n";
                     continue;
                 }
@@ -462,11 +582,13 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
                 );
 
                 if (structureSize < 4) {
+
                     report << "Erro: tamanho da estrutura variavel invalido.\n";
                     continue;
                 }
             }
             else {
+
                 structureSize =
                     static_cast<uint64_t>(sizeClass) * 4ULL;
             }
@@ -477,11 +599,16 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
             report << "Tamanho da estrutura: "
                    << structureSize << " bytes\n";
 
-            if (!isRangeValid(size, externalOffset, structureSize)) {
+            if (!isRangeValid(
+                size,
+                externalOffset,
+                structureSize
+            )) {
 
                 report << "Estado: estrutura incompleta nos dados recebidos.\n";
 
                 if (externalOffset < static_cast<uint64_t>(size)) {
+
                     report << "Bytes disponiveis: "
                            << (static_cast<uint64_t>(size) - externalOffset)
                            << "\n";
@@ -503,12 +630,20 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
         }
     }
 
-    // ANALISE DO FORMATO E COMPRESSAO
+    // TAMANHO DA IMAGEM
 
-    const uint32_t imageSizeForFormat =
-        isRangeValid(size, securityOffset, 8)
-        ? readBE32(data, static_cast<size_t>(securityOffset) + 4)
-        : 0;
+    uint32_t imageSizeForFormat = 0;
+
+    if (isRangeValid(size, securityOffset, 8)) {
+
+        imageSizeForFormat =
+            readBE32(
+                data,
+                static_cast<size_t>(securityOffset) + 4
+            );
+    }
+
+    // ANALISE DO FORMATO
 
     report << analyzeFileFormat(
         data,
@@ -534,40 +669,68 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
                << "\n";
 
         report << "Este offset indica o inicio dos dados da imagem no XEX.\n";
+
         report << "Os dados podem estar criptografados ou comprimidos.\n";
+
         report << "A assinatura PE nao sera validada diretamente neste ponto.\n";
     }
     else {
+
         report << "Offset fora dos dados recebidos.\n";
     }
 
-    // SEGURANCA XEX2
+    // ESTRUTURA DE SEGURANCA
 
     report << "\n=== ESTRUTURA DE SEGURANCA XEX2 ===\n";
 
     constexpr uint64_t SECURITY_FIXED_SIZE = 0x184;
     constexpr uint64_t PAGE_DESCRIPTOR_SIZE = 0x18;
 
-    if (!isRangeValid(size, securityOffset, SECURITY_FIXED_SIZE)) {
+    if (!isRangeValid(
+        size,
+        securityOffset,
+        SECURITY_FIXED_SIZE
+    )) {
 
         report << "Estrutura de seguranca incompleta nos dados recebidos.\n";
+
         report << "Bytes necessarios: "
                << SECURITY_FIXED_SIZE << "\n";
     }
     else {
 
-        const size_t sec = static_cast<size_t>(securityOffset);
+        const size_t sec =
+            static_cast<size_t>(securityOffset);
 
-        const uint32_t securityHeaderSize = readBE32(data, sec);
-        const uint32_t imageSize = readBE32(data, sec + 0x04);
-        const uint32_t infoSize = readBE32(data, sec + 0x108);
-        const uint32_t imageFlags = readBE32(data, sec + 0x10C);
-        const uint32_t loadAddress = readBE32(data, sec + 0x110);
-        const uint32_t importCount = readBE32(data, sec + 0x128);
-        const uint32_t exportTable = readBE32(data, sec + 0x160);
-        const uint32_t region = readBE32(data, sec + 0x178);
-        const uint32_t allowedMedia = readBE32(data, sec + 0x17C);
-        const uint32_t pageCount = readBE32(data, sec + 0x180);
+        const uint32_t securityHeaderSize =
+            readBE32(data, sec);
+
+        const uint32_t imageSize =
+            readBE32(data, sec + 0x04);
+
+        const uint32_t infoSize =
+            readBE32(data, sec + 0x108);
+
+        const uint32_t imageFlags =
+            readBE32(data, sec + 0x10C);
+
+        const uint32_t loadAddress =
+            readBE32(data, sec + 0x110);
+
+        const uint32_t importCount =
+            readBE32(data, sec + 0x128);
+
+        const uint32_t exportTable =
+            readBE32(data, sec + 0x160);
+
+        const uint32_t region =
+            readBE32(data, sec + 0x178);
+
+        const uint32_t allowedMedia =
+            readBE32(data, sec + 0x17C);
+
+        const uint32_t pageCount =
+            readBE32(data, sec + 0x180);
 
         report << "Estrutura fixa: "
                << SECURITY_FIXED_SIZE << " bytes\n\n";
@@ -615,45 +778,57 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
 
         report << "\n--- ASSINATURA RSA ---\n";
 
-        report << hexPreview(data + sec + 0x08, 16)
-               << " ...\n";
+        report << hexPreview(
+            data + sec + 0x08,
+            16
+        ) << " ...\n";
 
         // HASH DA SECAO
 
         report << "\n--- HASH DA SECAO ---\n";
 
-        report << hexPreview(data + sec + 0x114, 20)
-               << "\n";
+        report << hexPreview(
+            data + sec + 0x114,
+            20
+        ) << "\n";
 
         // HASH DOS IMPORTS
 
         report << "\n--- HASH DOS IMPORTS ---\n";
 
-        report << hexPreview(data + sec + 0x12C, 20)
-               << "\n";
+        report << hexPreview(
+            data + sec + 0x12C,
+            20
+        ) << "\n";
 
         // MEDIA ID
 
         report << "\n--- MEDIA ID ---\n";
 
-        report << hexPreview(data + sec + 0x140, 16)
-               << "\n";
+        report << hexPreview(
+            data + sec + 0x140,
+            16
+        ) << "\n";
 
         // CHAVE AES
 
         report << "\n--- CHAVE AES ---\n";
 
-        report << hexPreview(data + sec + 0x150, 16)
-               << "\n";
+        report << hexPreview(
+            data + sec + 0x150,
+            16
+        ) << "\n";
 
         // HASH DO CABECALHO
 
         report << "\n--- HASH DO CABECALHO ---\n";
 
-        report << hexPreview(data + sec + 0x164, 20)
-               << "\n";
+        report << hexPreview(
+            data + sec + 0x164,
+            20
+        ) << "\n";
 
-        // DESCRITORES
+        // DESCRITORES DE PAGINA
 
         report << "\n--- DESCRITORES DE PAGINA ---\n";
 
@@ -666,9 +841,14 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
             PAGE_DESCRIPTOR_SIZE;
 
         const bool descriptorsValid =
-            isRangeValid(size, descriptorsOffset, descriptorsSize);
+            isRangeValid(
+                size,
+                descriptorsOffset,
+                descriptorsSize
+            );
 
         if (pageCount == 0) {
+
             report << "Nenhum descritor declarado.\n";
         }
         else if (!descriptorsValid) {
@@ -676,6 +856,7 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
             report << "Tabela de descritores incompleta nos dados recebidos.\n";
 
             if (descriptorsOffset < static_cast<uint64_t>(size)) {
+
                 report << "Bytes disponiveis: "
                        << (static_cast<uint64_t>(size) - descriptorsOffset)
                        << "\n";
@@ -707,14 +888,16 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
                 const uint32_t descriptorPages =
                     descriptorValue >> 4;
 
-                report << "\nDescritor " << (i + 1) << "\n";
+                report << "\nDescritor "
+                       << (i + 1) << "\n";
 
                 report << "Valor: "
                        << hexValue(descriptorValue) << "\n";
 
                 report << "Tipo: "
                        << sectionType << " - "
-                       << describeSectionType(sectionType) << "\n";
+                       << describeSectionType(sectionType)
+                       << "\n";
 
                 report << "Quantidade de paginas: "
                        << descriptorPages << "\n";
@@ -727,6 +910,7 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
             }
 
             if (pageCount > maxDescriptors) {
+
                 report << "\nExibidos apenas os primeiros "
                        << maxDescriptors
                        << " descritores.\n";
@@ -749,9 +933,12 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
         report << "incompleta.\n";
     }
 
-    report << "Interpretacao das classes de tamanho corrigida.\n";
+    report << "Identificacao do cabecalho FILE_FORMAT corrigida.\n";
+
     report << "Tipos de descritores de pagina corrigidos.\n";
-    report << "Analise do formato de criptografia e compressao implementada.\n";
+
+    report << "Analise de criptografia e compressao implementada.\n";
+
     report << "Descriptografia e descompressao da imagem ainda pendentes.\n";
 
     report << "\nAVISO:\n";
@@ -761,7 +948,11 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
 
     report << "Nenhum dado fora desse intervalo foi acessado.\n";
 
-    env->ReleaseByteArrayElements(input, bytes, JNI_ABORT);
+    env->ReleaseByteArrayElements(
+        input,
+        bytes,
+        JNI_ABORT
+    );
 
     const std::string result = report.str();
 
