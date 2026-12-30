@@ -4,13 +4,14 @@ import android.app.Activity
 import android.os.Bundle
 import android.content.Intent
 import android.content.Context
+import android.net.Uri
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.provider.DocumentsContract
-import android.widget.*
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.*
 
 class MainActivity : Activity() {
 
@@ -18,28 +19,60 @@ class MainActivity : Activity() {
         getSharedPreferences("FIFA15", Context.MODE_PRIVATE)
     }
 
-    private var gameFolder: android.net.Uri? = null
+    private var gameFolder: Uri? = null
     private var gameFilesFound = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val saved = prefs.getString("game_folder", null)
+        try {
+            val saved = prefs.getString("game_folder", null)
 
-        if (saved != null) {
-            try {
-                gameFolder = android.net.Uri.parse(saved)
-                checkGameFiles()
-                showMainScreen()
-            } catch (e: Exception) {
+            if (saved != null) {
+                gameFolder = Uri.parse(saved)
+
+                try {
+                    checkGameFiles()
+                    showMainScreen()
+                } catch (e: Throwable) {
+                    showError(e)
+                }
+            } else {
                 showFolderScreen()
             }
-        } else {
-            showFolderScreen()
+
+        } catch (e: Throwable) {
+            showError(e)
         }
     }
 
-    private fun background(color: Int, radius: Float = 16f): GradientDrawable {
+    private fun showError(e: Throwable) {
+        val message = """
+            ERRO AO INICIAR FIFA 15
+
+            Tipo: ${e.javaClass.name}
+
+            Mensagem:
+            ${e.message ?: "Sem descrição"}
+
+        """.trimIndent()
+
+        val screen = TextView(this).apply {
+            text = message
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(24, 24, 24, 24)
+            setBackgroundColor(Color.rgb(100, 15, 15))
+        }
+
+        setContentView(screen)
+    }
+
+    private fun makeBackground(
+        color: Int,
+        radius: Float = 16f
+    ): GradientDrawable {
         return GradientDrawable().apply {
             setColor(color)
             cornerRadius = radius
@@ -54,18 +87,25 @@ class MainActivity : Activity() {
     ): Button {
         return Button(this).apply {
             text = label
-            textSize = 17f
+            textSize = 16f
             setTextColor(Color.WHITE)
             isAllCaps = false
-            background = background(color)
-            setPadding(12, 18, 12, 18)
-            setOnClickListener { action() }
+            background = makeBackground(color)
+            setPadding(12, 16, 12, 16)
 
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                setMargins(8, 8, 8, 8)
+                setMargins(6, 7, 6, 7)
+            }
+
+            setOnClickListener {
+                try {
+                    action()
+                } catch (e: Throwable) {
+                    showError(e)
+                }
             }
         }
     }
@@ -88,7 +128,7 @@ class MainActivity : Activity() {
 
         val description = TextView(this).apply {
             text = "\nFIFA 15 NATIVE PORT TOOL\n\n"
-            text += "Selecione a pasta onde estão os arquivos "
+            text += "Selecione a pasta que contém os arquivos "
             text += "originais do FIFA 15 de Xbox 360."
             textSize = 17f
             gravity = Gravity.CENTER
@@ -100,7 +140,7 @@ class MainActivity : Activity() {
 
         layout.addView(
             makeButton(
-                "📁  SELECIONAR PASTA DO JOGO",
+                "📁 SELECIONAR PASTA DO JOGO",
                 Color.rgb(160, 35, 30)
             ) {
                 selectGameFolder()
@@ -111,16 +151,18 @@ class MainActivity : Activity() {
     }
 
     private fun selectGameFolder() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-        intent.addFlags(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or
-            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-        )
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+        }
+
         startActivityForResult(intent, 100)
     }
 
-    @Deprecated("Using compatible folder picker result")
+    @Deprecated("Compatibilidade com seletor de pastas")
     override fun onActivityResult(
         requestCode: Int,
         resultCode: Int,
@@ -137,9 +179,13 @@ class MainActivity : Activity() {
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
 
-                contentResolver.takePersistableUriPermission(uri, flags)
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    flags
+                )
 
                 gameFolder = uri
+
                 prefs.edit()
                     .putString("game_folder", uri.toString())
                     .apply()
@@ -147,12 +193,8 @@ class MainActivity : Activity() {
                 checkGameFiles()
                 showMainScreen()
 
-            } catch (e: Exception) {
-                Toast.makeText(
-                    this,
-                    "Não foi possível acessar essa pasta.",
-                    Toast.LENGTH_LONG
-                ).show()
+            } catch (e: Throwable) {
+                showError(e)
             }
         }
     }
@@ -160,132 +202,154 @@ class MainActivity : Activity() {
     private fun checkGameFiles() {
         val uri = gameFolder ?: return
 
-        try {
-            val documentId =
-                DocumentsContract.getTreeDocumentId(uri)
+        val documentId =
+            DocumentsContract.getTreeDocumentId(uri)
 
-            val childrenUri =
-                DocumentsContract.buildChildDocumentsUriUsingTree(
-                    uri,
-                    documentId
-                )
+        val childrenUri =
+            DocumentsContract.buildChildDocumentsUriUsingTree(
+                uri,
+                documentId
+            )
 
-            val found = mutableSetOf<String>()
+        val found = mutableSetOf<String>()
 
-            contentResolver.query(
-                childrenUri,
-                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                val index = cursor.getColumnIndex(
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME
-                )
+        contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME
+            ),
+            null,
+            null,
+            null
+        )?.use { cursor ->
 
-                while (cursor.moveToNext()) {
-                    if (index >= 0) {
-                        found.add(cursor.getString(index))
-                    }
+            val index = cursor.getColumnIndex(
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME
+            )
+
+            while (cursor.moveToNext()) {
+                if (index >= 0) {
+                    found.add(cursor.getString(index))
                 }
             }
-
-            gameFilesFound =
-                found.any { it.equals("default.xex", true) } &&
-                found.any { it.equals("data", true) }
-
-        } catch (e: Exception) {
-            gameFilesFound = false
         }
+
+        gameFilesFound =
+            found.any { it.equals("default.xex", true) } &&
+            found.any { it.equals("data", true) }
     }
 
     private fun showMainScreen() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(12, 20, 31))
             setPadding(12, 12, 12, 12)
+            setBackgroundColor(Color.rgb(12, 20, 31))
         }
 
         val scroll = ScrollView(this)
+
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
         val header = TextView(this).apply {
-            text = "EA SPORTS     FIFA 15"
+            text = "EA SPORTS  |  FIFA 15"
             textSize = 27f
+            gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(8, 18, 8, 18)
+            setPadding(8, 20, 8, 20)
         }
 
         content.addView(header)
 
         val hero = TextView(this).apply {
             text = "\n\nFIFA 15\n\nULTIMATE TEAM\n\n"
-            text += "O futebol mais real,\nagora no Android!\n\n"
+            text += "O futebol mais real\nno Android\n\n"
             textSize = 27f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
-            background = background(Color.rgb(28, 48, 68), 20f)
+            background = makeBackground(
+                Color.rgb(28, 48, 68),
+                20f
+            )
             setPadding(12, 35, 12, 35)
         }
 
         content.addView(hero)
 
         content.addView(
-            makeButton("⚽  JOGAR AGORA", Color.rgb(160, 35, 30)) {
+            makeButton(
+                "⚽ JOGAR AGORA",
+                Color.rgb(160, 35, 30)
+            ) {
                 checkGameFiles()
 
                 val message = if (gameFilesFound) {
-                    "Arquivos principais encontrados. " +
+                    "Arquivos principais encontrados.\n\n" +
                     "O runtime Xbox 360 ainda precisa ser integrado."
                 } else {
-                    "Arquivos do jogo incompletos ou não encontrados."
+                    "Não foi possível confirmar os arquivos principais."
                 }
 
-                alert("FIFA 15", message)
+                showMessage("FIFA 15", message)
             }
         )
 
         content.addView(
-            makeButton("🧩  PATCHES", Color.rgb(35, 48, 57)) {
-                alert("Patches", "Gerenciador de patches em desenvolvimento.")
+            makeButton(
+                "🧩 PATCHES",
+                Color.rgb(35, 48, 57)
+            ) {
+                showMessage(
+                    "Patches",
+                    "Gerenciador de patches em desenvolvimento."
+                )
             }
         )
 
         content.addView(
-            makeButton("⚙️  CONFIGURAÇÕES", Color.rgb(35, 48, 57)) {
-                alert("Configurações", "Configurações gráficas e de áudio serão implementadas aqui.")
+            makeButton(
+                "⚙️ CONFIGURAÇÕES",
+                Color.rgb(35, 48, 57)
+            ) {
+                showMessage(
+                    "Configurações",
+                    "Configurações gráficas e de áudio em desenvolvimento."
+                )
             }
         )
 
         content.addView(
-            makeButton("📁  ADICIONAR ARQUIVO", Color.rgb(35, 48, 57)) {
+            makeButton(
+                "📁 ADICIONAR ARQUIVO",
+                Color.rgb(35, 48, 57)
+            ) {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     type = "*/*"
                     addCategory(Intent.CATEGORY_OPENABLE)
                 }
+
                 startActivityForResult(intent, 101)
             }
         )
 
         content.addView(
-            makeButton("🚪  SAIR", Color.rgb(35, 48, 57)) {
+            makeButton(
+                "🚪 SAIR",
+                Color.rgb(35, 48, 57)
+            ) {
                 finish()
             }
         )
 
-        val folderStatus = TextView(this).apply {
-            val folderName = gameFolder?.lastPathSegment ?: "Pasta selecionada"
-
+        val status = TextView(this).apply {
             text = if (gameFilesFound) {
-                "✓ Pasta selecionada\n$folderName\nArquivos principais encontrados"
+                "✓ PASTA SELECIONADA\nArquivos principais encontrados"
             } else {
-                "⚠ Pasta selecionada\n$folderName\nVerificação incompleta"
+                "⚠ PASTA SELECIONADA\nVerificação incompleta"
             }
 
             textSize = 14f
@@ -294,15 +358,19 @@ class MainActivity : Activity() {
             setPadding(8, 20, 8, 20)
         }
 
-        content.addView(folderStatus)
+        content.addView(status)
 
         content.addView(
-            makeButton("TROCAR PASTA DO JOGO", Color.rgb(45, 65, 80)) {
+            makeButton(
+                "TROCAR PASTA DO JOGO",
+                Color.rgb(45, 65, 80)
+            ) {
                 selectGameFolder()
             }
         )
 
         scroll.addView(content)
+
         root.addView(
             scroll,
             LinearLayout.LayoutParams(
@@ -315,7 +383,10 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    private fun alert(title: String, message: String) {
+    private fun showMessage(
+        title: String,
+        message: String
+    ) {
         android.app.AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)
