@@ -1,4 +1,3 @@
-
 package com.fifa15.android
 
 import android.app.Activity
@@ -37,9 +36,17 @@ class MainActivity : Activity() {
         }
 
         private const val MAX_XEX_SIZE = 128L * 1024L * 1024L
+        private const val MAX_PE_SIZE = 128L * 1024L * 1024L
+
+        private const val REQUEST_SELECT_FOLDER = 100
+        private const val REQUEST_EXPORT_PE = 101
     }
 
+    // FUNÇÕES NATIVAS
+
     external fun analyzeHeader(input: ByteArray): String
+
+    external fun reconstructImage(input: ByteArray): ByteArray?
 
     private val prefs by lazy {
         getSharedPreferences("FIFA15", Context.MODE_PRIVATE)
@@ -48,6 +55,9 @@ class MainActivity : Activity() {
     private var gameFolder: Uri? = null
     private var gameFilesFound = false
     private var showingFolderScreen = true
+
+    private var lastAnalyzedXex: Uri? = null
+    private var exportInProgress = false
 
     private val gold = Color.rgb(224, 185, 91)
     private val red = Color.rgb(157, 28, 28)
@@ -115,7 +125,8 @@ class MainActivity : Activity() {
 
     // FUNDO DE ESTÁDIO
 
-    private class StadiumBackground(context: Context) : android.view.View(context) {
+    private class StadiumBackground(context: Context) :
+        android.view.View(context) {
 
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -311,7 +322,6 @@ class MainActivity : Activity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-
             setPadding(dp(14), dp(24), dp(14), dp(20))
         }
 
@@ -355,7 +365,7 @@ class MainActivity : Activity() {
         }
 
         val buttons = listOf(
-            Triple("⚽\nJogar Agora", "Entre em campo!", red),
+            Triple("⚽\nJogar Agora", "Analisar o jogo!", red),
             Triple("🧩\nPatches", "Explore os patches!", Color.rgb(25, 37, 45)),
             Triple("☷\nConfigurações", "Ajuste sua experiência!", Color.rgb(25, 37, 45)),
             Triple("📁\nAdicionar Arquivo", "Selecione o jogo!", Color.rgb(25, 37, 45)),
@@ -485,14 +495,12 @@ class MainActivity : Activity() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-
             setPadding(dp(22), dp(20), dp(22), dp(20))
         }
 
         val panelLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-
             setPadding(dp(18), dp(20), dp(18), dp(20))
 
             this.background = panel(
@@ -580,10 +588,39 @@ class MainActivity : Activity() {
             )
         }
 
-        startActivityForResult(intent, 100)
+        startActivityForResult(intent, REQUEST_SELECT_FOLDER)
     }
 
-    // RESULTADO DA SELEÇÃO
+    // SELEÇÃO DO LOCAL PARA EXPORTAR
+
+    private fun selectExportLocation() {
+
+        if (lastAnalyzedXex == null) {
+            showMessage(
+                "Exportação",
+                "Primeiro analise o arquivo default.xex."
+            )
+            return
+        }
+
+        val intent = Intent(
+            Intent.ACTION_CREATE_DOCUMENT
+        ).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/octet-stream"
+            putExtra(
+                Intent.EXTRA_TITLE,
+                "default_reconstructed.exe"
+            )
+        }
+
+        startActivityForResult(
+            intent,
+            REQUEST_EXPORT_PE
+        )
+    }
+
+    // RESULTADO DOS SELETORES
 
     @Deprecated("Compatibilidade com seletor de arquivos")
     override fun onActivityResult(
@@ -600,39 +637,47 @@ class MainActivity : Activity() {
         val uri = data.data!!
 
         try {
-            if (requestCode == 100) {
 
-                val flags = data.flags and (
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    )
+            when (requestCode) {
 
-                if (flags != 0) {
-                    contentResolver.takePersistableUriPermission(
-                        uri,
-                        flags
-                    )
+                REQUEST_SELECT_FOLDER -> {
+
+                    val flags = data.flags and (
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+
+                    if (flags != 0) {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            flags
+                        )
+                    }
+
+                    gameFolder = uri
+
+                    prefs.edit()
+                        .putString("game_folder", uri.toString())
+                        .apply()
+
+                    try {
+                        checkGameFiles()
+                    } catch (_: Exception) {
+                        gameFilesFound = false
+                    }
+
+                    showMainScreen()
                 }
 
-                gameFolder = uri
-
-                prefs.edit()
-                    .putString("game_folder", uri.toString())
-                    .apply()
-
-                try {
-                    checkGameFiles()
-                } catch (_: Exception) {
-                    gameFilesFound = false
+                REQUEST_EXPORT_PE -> {
+                    exportReconstructedImage(uri)
                 }
-
-                showMainScreen()
             }
 
         } catch (e: Exception) {
             showMessage(
                 "Erro",
-                e.message ?: "Não foi possível selecionar a pasta."
+                e.message ?: "Não foi possível concluir a operação."
             )
         }
     }
@@ -643,7 +688,8 @@ class MainActivity : Activity() {
 
         val uri = gameFolder ?: return
 
-        val documentId = DocumentsContract.getTreeDocumentId(uri)
+        val documentId =
+            DocumentsContract.getTreeDocumentId(uri)
 
         val childrenUri =
             DocumentsContract.buildChildDocumentsUriUsingTree(
@@ -777,7 +823,7 @@ class MainActivity : Activity() {
         return output.toByteArray()
     }
 
-    // ANÁLISE COMPLETA DO DEFAULT.XEX
+    // ANÁLISE DO DEFAULT.XEX
 
     private fun analyzeGameExecutable() {
 
@@ -816,6 +862,8 @@ class MainActivity : Activity() {
             )
             return
         }
+
+        lastAnalyzedXex = selectedXex
 
         val progress = AlertDialog.Builder(this)
             .setTitle("Analisando FIFA 15")
@@ -897,9 +945,7 @@ class MainActivity : Activity() {
             text = result
             textSize = 14f
             setTextColor(Color.WHITE)
-
             setPadding(dp(14), dp(12), dp(14), dp(12))
-
             gravity = Gravity.START
             setTextIsSelectable(true)
         }
@@ -921,6 +967,7 @@ class MainActivity : Activity() {
             .setView(scrollView)
             .setPositiveButton("OK", null)
             .setNeutralButton("COPIAR TUDO", null)
+            .setNegativeButton("EXPORTAR PE", null)
             .create()
 
         dialog.setOnShowListener {
@@ -954,9 +1001,201 @@ class MainActivity : Activity() {
                         )
                     }
                 }
+
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+                ?.setOnClickListener {
+                    dialog.dismiss()
+                    selectExportLocation()
+                }
         }
 
         dialog.show()
+    }
+
+    // EXPORTAR IMAGEM PE RECONSTRUÍDA
+
+    private fun exportReconstructedImage(destination: Uri) {
+
+        if (exportInProgress) {
+            return
+        }
+
+        val source = lastAnalyzedXex
+
+        if (source == null) {
+            showMessage(
+                "Exportação",
+                "Nenhum arquivo XEX foi selecionado."
+            )
+            return
+        }
+
+        if (!nativeLibraryLoaded) {
+            showMessage(
+                "Erro",
+                "A biblioteca nativa não está carregada."
+            )
+            return
+        }
+
+        exportInProgress = true
+
+        val progress = AlertDialog.Builder(this)
+            .setTitle("Reconstruindo imagem PE")
+            .setMessage(
+                "Descriptografando e reconstruindo a imagem do FIFA 15.\n\n" +
+                    "Não feche o aplicativo durante a operação."
+            )
+            .setCancelable(false)
+            .create()
+
+        progress.show()
+
+        Thread {
+
+            try {
+
+                val xexBytes = readCompleteXex(source)
+
+                val reconstructed = reconstructImage(xexBytes)
+                    ?: throw IllegalStateException(
+                        "A biblioteca nativa não conseguiu reconstruir a imagem."
+                    )
+
+                if (reconstructed.isEmpty()) {
+                    throw IllegalStateException(
+                        "A imagem reconstruída está vazia."
+                    )
+                }
+
+                if (reconstructed.size.toLong() > MAX_PE_SIZE) {
+                    throw IllegalStateException(
+                        "A imagem reconstruída ultrapassa o limite de 128 MiB."
+                    )
+                }
+
+                if (!validatePeOutput(reconstructed)) {
+                    throw IllegalStateException(
+                        "A imagem reconstruída não passou pela verificação básica MZ/PE. O arquivo não será salvo."
+                    )
+                }
+
+                contentResolver.openOutputStream(
+                    destination,
+                    "w"
+                )?.use { output ->
+
+                    output.write(reconstructed)
+                    output.flush()
+
+                } ?: throw IllegalStateException(
+                    "Não foi possível criar o arquivo de destino."
+                )
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+                    exportInProgress = false
+
+                    showMessage(
+                        "Exportação concluída",
+                        "A imagem PE reconstruída foi salva com sucesso.\n\n" +
+                            "Nome: default_reconstructed.exe\n" +
+                            "Tamanho: ${reconstructed.size} bytes\n\n" +
+                            "Atenção: o arquivo ainda precisa de análise PE completa e tradução PowerPC pelo XenonRecomp."
+                    )
+                }
+
+            } catch (e: UnsatisfiedLinkError) {
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+                    exportInProgress = false
+
+                    showMessage(
+                        "Erro JNI",
+                        "A função reconstructImage não foi encontrada em libfifa15.so.\n\n" +
+                            "Atualize o native-lib.cpp e recompile o APK.\n\n" +
+                            (e.message ?: "")
+                    )
+                }
+
+            } catch (e: OutOfMemoryError) {
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+                    exportInProgress = false
+
+                    showMessage(
+                        "Memória insuficiente",
+                        "O Android não conseguiu reservar memória suficiente para reconstruir a imagem."
+                    )
+                }
+
+            } catch (e: Exception) {
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+                    exportInProgress = false
+
+                    showMessage(
+                        "Erro na exportação",
+                        e.message ?: "Não foi possível exportar a imagem."
+                    )
+                }
+            }
+
+        }.start()
+    }
+
+    // VALIDAÇÃO BÁSICA MZ/PE
+
+    private fun validatePeOutput(image: ByteArray): Boolean {
+
+        if (image.size < 0x40) {
+            return false
+        }
+
+        if (image[0] != 'M'.code.toByte() ||
+            image[1] != 'Z'.code.toByte()) {
+            return false
+        }
+
+        val peOffset =
+            (image[0x3C].toLong() and 0xFF) or
+                ((image[0x3D].toLong() and 0xFF) shl 8) or
+                ((image[0x3E].toLong() and 0xFF) shl 16) or
+                ((image[0x3F].toLong() and 0xFF) shl 24)
+
+        if (peOffset < 0 || peOffset > image.size.toLong() - 4L) {
+            return false
+        }
+
+        val offset = peOffset.toInt()
+
+        return image[offset] == 'P'.code.toByte() &&
+            image[offset + 1] == 'E'.code.toByte() &&
+            image[offset + 2] == 0.toByte() &&
+            image[offset + 3] == 0.toByte()
     }
 
     // VERIFICAÇÃO DA BIBLIOTECA NATIVA
@@ -966,7 +1205,11 @@ class MainActivity : Activity() {
         return if (nativeLibraryLoaded) {
 
             "Biblioteca nativa libfifa15.so carregada com sucesso.\n\n" +
-                "Arquitetura esperada: ARM64."
+                "Arquitetura esperada: ARM64.\n\n" +
+                "Funções utilizadas:\n" +
+                "- analyzeHeader()\n" +
+                "- reconstructImage()\n\n" +
+                "Reconstrução PE: disponível quando implementada na biblioteca nativa."
 
         } else {
 
