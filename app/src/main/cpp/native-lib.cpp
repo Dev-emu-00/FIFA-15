@@ -56,16 +56,35 @@ static std::string hexPreview(
     return out.str();
 }
 
-static std::string describeOptionalHeader(uint32_t dataSize) {
-    if (dataSize == 0xFF) {
-        return "Dados externos de tamanho variavel";
+static std::string describeOptionalHeader(uint32_t sizeClass) {
+    if (sizeClass == 0x00) {
+        return "Valor de 32 bits armazenado diretamente";
     }
 
-    if (dataSize <= 4) {
-        return "Valor armazenado diretamente na entrada";
+    if (sizeClass == 0x01) {
+        return "Valor inline com semantica de ponteiro";
     }
 
-    return "Dados armazenados em offset externo";
+    if (sizeClass == 0xFF) {
+        return "Estrutura externa de tamanho variavel";
+    }
+
+    return "Estrutura externa de tamanho fixo";
+}
+
+static const char* describeSectionType(uint32_t type) {
+    switch (type) {
+        case 0:
+            return "Codigo";
+        case 1:
+            return "Dados somente leitura";
+        case 2:
+            return "Dados";
+        case 3:
+            return "Dados de descarte";
+        default:
+            return "Tipo nao identificado";
+    }
 }
 
 extern "C"
@@ -117,7 +136,7 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
     }
 
     const uint32_t moduleFlags = readBE32(data, 4);
-    const uint32_t peOffset = readBE32(data, 8);
+    const uint32_t imageDataOffset = readBE32(data, 8);
     const uint32_t reserved = readBE32(data, 12);
     const uint32_t securityOffset = readBE32(data, 16);
     const uint32_t optionalCount = readBE32(data, 20);
@@ -133,14 +152,20 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
 
     report << "Assinatura: XEX2\n";
     report << "Flags: " << hexValue(moduleFlags) << "\n";
-    report << "Offset PE: " << hexValue(peOffset) << "\n";
-    report << "Reservado: " << hexValue(reserved) << "\n";
+
+    report << "Offset dos dados da imagem: "
+           << hexValue(imageDataOffset) << "\n";
+
+    report << "Reservado: "
+           << hexValue(reserved) << "\n";
 
     report << "Offset de seguranca: "
            << hexValue(securityOffset) << "\n";
 
     report << "Quantidade de cabecalhos opcionais: "
-           << optionalCount << "\n\n";
+           << optionalCount << "\n";
+
+    report << "\n";
 
     // FLAGS DO MODULO
 
@@ -170,7 +195,7 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
         report << "Nenhuma flag conhecida ativada.\n";
     }
 
-    // TABELA DE CABECALHOS OPCIONAIS
+    // CABECALHOS OPCIONAIS
 
     report << "\n=== CABECALHOS OPCIONAIS ===\n";
 
@@ -178,8 +203,11 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
         24ULL +
         static_cast<uint64_t>(optionalCount) * 8ULL;
 
-    if (optionalCount > 8192 ||
-        tableEnd > static_cast<uint64_t>(size)) {
+    const bool optionalTableValid =
+        optionalCount <= 8192 &&
+        tableEnd <= static_cast<uint64_t>(size);
+
+    if (!optionalTableValid) {
 
         report << "Tabela incompleta ou fora dos dados recebidos.\n";
 
@@ -203,10 +231,9 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
                 readBE32(data, entryOffset + 4);
 
             const uint32_t headerId = key >> 8;
-            const uint32_t dataSize = key & 0xFF;
+            const uint32_t sizeClass = key & 0xFF;
 
             report << "\n--------------------------------\n";
-
             report << "Entrada " << (i + 1) << "\n";
 
             report << "Chave: "
@@ -215,147 +242,353 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
             report << "ID: "
                    << hexValue(headerId) << "\n";
 
-            report << "Tamanho declarado: ";
-
-            if (dataSize == 0xFF) {
-                report << "Variavel (0xFF)\n";
-            } else {
-                report << dataSize << " bytes\n";
-            }
+            report << "Classe de tamanho: "
+                   << hexValue(sizeClass) << "\n";
 
             report << "Valor ou offset: "
                    << hexValue(value) << "\n";
 
             report << "Armazenamento: "
-                   << describeOptionalHeader(dataSize)
+                   << describeOptionalHeader(sizeClass)
                    << "\n";
 
-            // VALOR DIRETO NA ENTRADA
+            // VALORES INLINE
 
-            if (dataSize <= 4) {
+            if (sizeClass == 0x00 ||
+                sizeClass == 0x01) {
 
-                report << "Dados inline: "
-                       << hexValue(value)
-                       << "\n";
+                report << "Valor inline: "
+                       << hexValue(value) << "\n";
+
+                continue;
             }
 
-            // ESTRUTURA EXTERNA
+            // ESTRUTURAS EXTERNAS
 
-            else {
+            const uint64_t externalOffset = value;
 
-                const uint64_t externalOffset = value;
+            uint64_t structureSize = 0;
 
-                uint64_t previewLength;
+            if (sizeClass == 0xFF) {
 
-                if (dataSize == 0xFF) {
-                    previewLength = 32;
-                } else {
-                    previewLength = std::min<uint64_t>(
-                        static_cast<uint64_t>(dataSize),
-                        static_cast<uint64_t>(32)
-                    );
+                // ESTRUTURA DE TAMANHO VARIAVEL:
+                // PRIMEIRO U32 CONTEM O TAMANHO.
+
+                if (!isRangeValid(
+                    static_cast<size_t>(size),
+                    externalOffset,
+                    4
+                )) {
+                    report << "Estado: cabecalho de tamanho fora dos dados recebidos.\n";
+                    continue;
                 }
 
-                report << "Offset externo: "
-                       << hexValue(value)
-                       << "\n";
+                structureSize = readBE32(
+                    data,
+                    static_cast<size_t>(externalOffset)
+                );
 
-                if (externalOffset >=
-                    static_cast<uint64_t>(size)) {
-
-                    report << "Estado: offset fora dos dados recebidos.\n";
-
-                } else {
-
-                    const uint64_t available =
-                        static_cast<uint64_t>(size) -
-                        externalOffset;
-
-                    const uint64_t actualLength =
-                        std::min<uint64_t>(
-                            previewLength,
-                            available
-                        );
-
-                    if (isRangeValid(
-                        static_cast<size_t>(size),
-                        externalOffset,
-                        actualLength
-                    )) {
-
-                        report << "Previa hexadecimal ("
-                               << actualLength
-                               << " bytes):\n";
-
-                        report << hexPreview(
-                            data + static_cast<size_t>(externalOffset),
-                            static_cast<size_t>(actualLength)
-                        ) << "\n";
-
-                        if (actualLength < previewLength) {
-                            report << "Aviso: dados recebidos insuficientes para a previa completa.\n";
-                        }
-
-                    } else {
-                        report << "Erro: intervalo externo invalido.\n";
-                    }
+                if (structureSize < 4) {
+                    report << "Erro: tamanho da estrutura variavel invalido.\n";
+                    continue;
                 }
+
+            } else {
+
+                // TAMANHO FIXO:
+                // CLASSE MULTIPLICADA POR 4 BYTES.
+
+                structureSize =
+                    static_cast<uint64_t>(sizeClass) * 4ULL;
             }
+
+            report << "Offset externo: "
+                   << hexValue(value) << "\n";
+
+            report << "Tamanho da estrutura: "
+                   << structureSize << " bytes\n";
+
+            if (!isRangeValid(
+                static_cast<size_t>(size),
+                externalOffset,
+                structureSize
+            )) {
+                report << "Estado: estrutura incompleta nos dados recebidos.\n";
+
+                if (externalOffset < static_cast<uint64_t>(size)) {
+                    report << "Bytes disponiveis: "
+                           << (static_cast<uint64_t>(size) - externalOffset)
+                           << "\n";
+                }
+
+                continue;
+            }
+
+            const uint64_t previewLength =
+                std::min<uint64_t>(structureSize, 32ULL);
+
+            report << "Previa hexadecimal ("
+                   << previewLength
+                   << " bytes):\n";
+
+            report << hexPreview(
+                data + static_cast<size_t>(externalOffset),
+                static_cast<size_t>(previewLength)
+            ) << "\n";
         }
     }
 
-    // ANALISE DO OFFSET PE
+    // OFFSET DOS DADOS DA IMAGEM
 
-    report << "\n=== ANALISE DA IMAGEM PE ===\n";
+    report << "\n=== DADOS DA IMAGEM ===\n";
 
-    if (isRangeValid(
-        static_cast<size_t>(size),
-        peOffset,
-        4
-    )) {
+    report << "Offset declarado: "
+           << hexValue(imageDataOffset) << "\n";
 
-        const uint32_t peSignature =
-            readBE32(data, peOffset);
+    if (imageDataOffset < static_cast<uint32_t>(size)) {
 
-        report << "Offset PE acessivel.\n";
+        report << "Offset acessivel nos dados recebidos.\n";
 
-        report << "Assinatura encontrada: "
-               << hexValue(peSignature)
+        report << "Bytes disponiveis a partir do offset: "
+               << (static_cast<uint64_t>(size) - imageDataOffset)
                << "\n";
 
-        if (peSignature == 0x00004550) {
-            report << "Assinatura PE (PE\\0\\0) reconhecida.\n";
-        } else {
-            report << "Assinatura PE esperada nao encontrada nesse offset.\n";
-        }
+        report << "Este offset indica o inicio dos dados da imagem no XEX.\n";
+
+        report << "Os dados podem estar criptografados ou comprimidos.\n";
+
+        report << "A assinatura PE nao sera validada diretamente neste ponto.\n";
 
     } else {
-        report << "Offset PE fora dos dados recebidos.\n";
+
+        report << "Offset fora dos dados recebidos.\n";
     }
 
-    // ANALISE INICIAL DA ESTRUTURA DE SEGURANCA
+    // ESTRUTURA DE SEGURANCA XEX2
 
-    report << "\n=== ESTRUTURA DE SEGURANCA ===\n";
+    report << "\n=== ESTRUTURA DE SEGURANCA XEX2 ===\n";
 
-    if (isRangeValid(
+    constexpr uint64_t SECURITY_FIXED_SIZE = 0x184;
+    constexpr uint64_t PAGE_DESCRIPTOR_SIZE = 0x18;
+
+    if (!isRangeValid(
         static_cast<size_t>(size),
         securityOffset,
-        4
+        SECURITY_FIXED_SIZE
     )) {
 
-        report << "Offset de seguranca acessivel.\n";
+        report << "Estrutura de seguranca incompleta nos dados recebidos.\n";
 
-        report << "Primeiros bytes: "
-               << hexPreview(
-                   data + securityOffset,
-                   4
-               )
-               << "\n";
-
-        report << "A estrutura completa ainda precisa ser decodificada.\n";
+        report << "Bytes necessarios: "
+               << SECURITY_FIXED_SIZE << "\n";
 
     } else {
-        report << "Offset de seguranca fora dos dados recebidos.\n";
+
+        const size_t sec =
+            static_cast<size_t>(securityOffset);
+
+        const uint32_t securityHeaderSize =
+            readBE32(data, sec);
+
+        const uint32_t imageSize =
+            readBE32(data, sec + 0x04);
+
+        const uint32_t infoSize =
+            readBE32(data, sec + 0x108);
+
+        const uint32_t imageFlags =
+            readBE32(data, sec + 0x10C);
+
+        const uint32_t loadAddress =
+            readBE32(data, sec + 0x110);
+
+        const uint32_t importCount =
+            readBE32(data, sec + 0x128);
+
+        const uint32_t exportTable =
+            readBE32(data, sec + 0x160);
+
+        const uint32_t region =
+            readBE32(data, sec + 0x178);
+
+        const uint32_t allowedMedia =
+            readBE32(data, sec + 0x17C);
+
+        const uint32_t pageCount =
+            readBE32(data, sec + 0x180);
+
+        report << "Estrutura fixa: "
+               << SECURITY_FIXED_SIZE << " bytes\n\n";
+
+        report << "Tamanho do cabecalho: "
+               << hexValue(securityHeaderSize) << "\n";
+
+        report << "Tamanho da imagem: "
+               << hexValue(imageSize) << "\n";
+
+        report << "Tamanho das informacoes: "
+               << hexValue(infoSize) << "\n";
+
+        report << "Flags da imagem: "
+               << hexValue(imageFlags) << "\n";
+
+        report << "Endereco de carregamento: "
+               << hexValue(loadAddress) << "\n";
+
+        report << "Quantidade de imports: "
+               << importCount << "\n";
+
+        report << "Tabela de exports: "
+               << hexValue(exportTable) << "\n";
+
+        report << "Regiao: "
+               << hexValue(region) << "\n";
+
+        report << "Midias permitidas: "
+               << hexValue(allowedMedia) << "\n";
+
+        report << "Quantidade de descritores de pagina: "
+               << pageCount << "\n";
+
+        // ASSINATURA RSA
+
+        report << "\n--- ASSINATURA RSA ---\n";
+
+        report << hexPreview(
+            data + sec + 0x08,
+            16
+        ) << " ...\n";
+
+        // HASH DA SECAO
+
+        report << "\n--- HASH DA SECAO ---\n";
+
+        report << hexPreview(
+            data + sec + 0x114,
+            20
+        ) << "\n";
+
+        // HASH DA TABELA DE IMPORTACAO
+
+        report << "\n--- HASH DOS IMPORTS ---\n";
+
+        report << hexPreview(
+            data + sec + 0x12C,
+            20
+        ) << "\n";
+
+        // MEDIA ID
+
+        report << "\n--- MEDIA ID ---\n";
+
+        report << hexPreview(
+            data + sec + 0x140,
+            16
+        ) << "\n";
+
+        // CHAVE AES
+
+        report << "\n--- CHAVE AES ---\n";
+
+        report << hexPreview(
+            data + sec + 0x150,
+            16
+        ) << "\n";
+
+        // HASH DO CABECALHO
+
+        report << "\n--- HASH DO CABECALHO ---\n";
+
+        report << hexPreview(
+            data + sec + 0x164,
+            20
+        ) << "\n";
+
+        // DESCRITORES DE PAGINA
+
+        report << "\n--- DESCRITORES DE PAGINA ---\n";
+
+        const uint64_t descriptorsOffset =
+            static_cast<uint64_t>(securityOffset) +
+            SECURITY_FIXED_SIZE;
+
+        const uint64_t descriptorsSize =
+            static_cast<uint64_t>(pageCount) *
+            PAGE_DESCRIPTOR_SIZE;
+
+        const bool descriptorsValid =
+            isRangeValid(
+                static_cast<size_t>(size),
+                descriptorsOffset,
+                descriptorsSize
+            );
+
+        if (pageCount == 0) {
+
+            report << "Nenhum descritor declarado.\n";
+
+        } else if (!descriptorsValid) {
+
+            report << "Tabela de descritores incompleta nos dados recebidos.\n";
+
+            if (descriptorsOffset < static_cast<uint64_t>(size)) {
+                report << "Bytes disponiveis: "
+                       << (static_cast<uint64_t>(size) - descriptorsOffset)
+                       << "\n";
+            }
+
+            report << "Bytes necessarios: "
+                   << descriptorsSize << "\n";
+
+        } else {
+
+            const uint32_t maxDescriptors =
+                std::min<uint32_t>(pageCount, 16);
+
+            for (uint32_t i = 0; i < maxDescriptors; i++) {
+
+                const size_t descriptorOffset =
+                    static_cast<size_t>(
+                        descriptorsOffset +
+                        static_cast<uint64_t>(i) *
+                        PAGE_DESCRIPTOR_SIZE
+                    );
+
+                const uint32_t descriptorValue =
+                    readBE32(data, descriptorOffset);
+
+                const uint32_t sectionType =
+                    descriptorValue & 0x0F;
+
+                const uint32_t descriptorPages =
+                    descriptorValue >> 4;
+
+                report << "\nDescritor " << (i + 1) << "\n";
+
+                report << "Valor: "
+                       << hexValue(descriptorValue) << "\n";
+
+                report << "Tipo: "
+                       << sectionType << " - "
+                       << describeSectionType(sectionType)
+                       << "\n";
+
+                report << "Quantidade de paginas: "
+                       << descriptorPages << "\n";
+
+                report << "Hash: "
+                       << hexPreview(
+                           data + descriptorOffset + 4,
+                           20
+                       ) << "\n";
+            }
+
+            if (pageCount > maxDescriptors) {
+                report << "\nExibidos apenas os primeiros "
+                       << maxDescriptors
+                       << " descritores.\n";
+            }
+        }
     }
 
     // RESULTADO
@@ -364,22 +597,21 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
 
     report << "Cabecalho XEX2 reconhecido.\n";
 
-    report << "Entradas opcionais verificadas: ";
+    report << "Tabela de cabecalhos opcionais: ";
 
-    if (tableEnd <= static_cast<uint64_t>(size) &&
-        optionalCount <= 8192) {
-
-        report << optionalCount << "\n";
-
+    if (optionalTableValid) {
+        report << "completa nos dados recebidos.\n";
     } else {
-        report << "Tabela incompleta.\n";
+        report << "incompleta.\n";
     }
 
-    report << "Previa de estruturas externas implementada.\n";
+    report << "Interpretacao das classes de tamanho corrigida.\n";
 
-    report << "Decodificacao completa da imagem PE ainda pendente.\n";
+    report << "Estrutura de seguranca XEX2 analisada quando disponivel.\n";
 
-    report << "Decodificacao completa dos dados de seguranca ainda pendente.\n";
+    report << "Descritores de pagina analisados quando disponiveis.\n";
+
+    report << "Descriptografia e descompressao da imagem ainda pendentes.\n";
 
     report << "\nAVISO:\n";
 
