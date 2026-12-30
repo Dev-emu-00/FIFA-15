@@ -3,7 +3,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="FIFA 15 Analyzer"
+        android:label="FIFA 15"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:supportsRtl="true">
 
