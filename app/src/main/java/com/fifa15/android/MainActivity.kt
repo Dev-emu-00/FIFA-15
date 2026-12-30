@@ -15,10 +15,11 @@ import android.graphics.LinearGradient
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import java.io.ByteArrayOutputStream
 
 class MainActivity : Activity() {
 
@@ -109,7 +110,7 @@ class MainActivity : Activity() {
 
     // FUNDO DE ESTÁDIO
 
-    private class StadiumBackground(context: Context) : View(context) {
+    private class StadiumBackground(context: Context) : android.view.View(context) {
 
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -393,25 +394,7 @@ class MainActivity : Activity() {
 
                 0 -> {
                     {
-                        try {
-                            checkGameFiles()
-                        } catch (_: Exception) {
-                            gameFilesFound = false
-                        }
-
-                        if (gameFilesFound) {
-                            showMessage(
-                                "FIFA 15",
-                                "Arquivos principais encontrados.\n\n" +
-                                    "O runtime Xbox 360 ainda precisa ser integrado."
-                            )
-                        } else {
-                            showMessage(
-                                "FIFA 15",
-                                "Não foi possível confirmar os arquivos do jogo. " +
-                                    "Use Adicionar Arquivo para selecionar a pasta correta."
-                            )
-                        }
+                        analyzeGameExecutable()
                     }
                 }
 
@@ -533,7 +516,7 @@ class MainActivity : Activity() {
         setContentView(background)
     }
 
-    // TELA INICIAL DE SELEÇÃO DA PASTA
+    // TELA DE SELEÇÃO DA PASTA
 
     private fun showFolderScreen() {
 
@@ -649,7 +632,7 @@ class MainActivity : Activity() {
         setContentView(background)
     }
 
-    // SELEÇÃO NATIVA DE PASTA ANDROID
+    // SELEÇÃO DA PASTA
 
     private fun selectGameFolder() {
 
@@ -664,23 +647,6 @@ class MainActivity : Activity() {
         }
 
         startActivityForResult(intent, 100)
-    }
-
-    // SELEÇÃO DE ARQUIVO
-
-    private fun selectGameFile() {
-
-        val intent = Intent(
-            Intent.ACTION_OPEN_DOCUMENT
-        ).apply {
-            type = "*/*"
-
-            addCategory(Intent.CATEGORY_OPENABLE)
-
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-
-        startActivityForResult(intent, 101)
     }
 
     // RESULTADO DA SELEÇÃO
@@ -727,14 +693,6 @@ class MainActivity : Activity() {
                 }
 
                 showMainScreen()
-
-            } else if (requestCode == 101) {
-
-                showMessage(
-                    "Arquivo selecionado",
-                    "Arquivo:\n$uri\n\n" +
-                        "O arquivo foi selecionado, mas ainda não foi carregado pelo runtime."
-                )
             }
 
         } catch (e: Exception) {
@@ -764,7 +722,7 @@ class MainActivity : Activity() {
         contentResolver.query(
             childrenUri,
             arrayOf(
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                Document.COLUMN_DISPLAY_NAME
             ),
             null,
             null,
@@ -772,7 +730,7 @@ class MainActivity : Activity() {
         )?.use { cursor ->
 
             val index = cursor.getColumnIndex(
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                Document.COLUMN_DISPLAY_NAME
             )
 
             while (cursor.moveToNext()) {
@@ -791,13 +749,169 @@ class MainActivity : Activity() {
                 }
     }
 
+    // LEITURA DO DEFAULT.XEX E ANÁLISE NATIVA
+
+    private fun analyzeGameExecutable() {
+
+        val treeUri = gameFolder
+
+        if (treeUri == null) {
+            showMessage(
+                "FIFA 15",
+                "Selecione primeiro a pasta do jogo."
+            )
+            return
+        }
+
+        if (!nativeLibraryLoaded) {
+            showMessage(
+                "Erro",
+                "A biblioteca libfifa15.so não está carregada."
+            )
+            return
+        }
+
+        try {
+            val treeDocumentId =
+                DocumentsContract.getTreeDocumentId(treeUri)
+
+            val childrenUri =
+                DocumentsContract.buildChildDocumentsUriUsingTree(
+                    treeUri,
+                    treeDocumentId
+                )
+
+            var xexUri: Uri? = null
+
+            contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    Document.COLUMN_DOCUMENT_ID,
+                    Document.COLUMN_DISPLAY_NAME
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+
+                val idIndex = cursor.getColumnIndex(
+                    Document.COLUMN_DOCUMENT_ID
+                )
+
+                val nameIndex = cursor.getColumnIndex(
+                    Document.COLUMN_DISPLAY_NAME
+                )
+
+                while (cursor.moveToNext()) {
+
+                    if (idIndex >= 0 && nameIndex >= 0) {
+
+                        val name = cursor.getString(nameIndex)
+
+                        if (name.equals(
+                                "default.xex",
+                                ignoreCase = true
+                            )
+                        ) {
+
+                            val documentId = cursor.getString(idIndex)
+
+                            xexUri =
+                                DocumentsContract.buildDocumentUriUsingTree(
+                                    treeUri,
+                                    documentId
+                                )
+
+                            break
+                        }
+                    }
+                }
+            }
+
+            val selectedXex = xexUri
+
+            if (selectedXex == null) {
+                showMessage(
+                    "FIFA 15",
+                    "Não foi encontrado default.xex na pasta selecionada."
+                )
+                return
+            }
+
+            val header = ByteArrayOutputStream()
+
+            contentResolver.openInputStream(selectedXex)?.use { input ->
+
+                val buffer = ByteArray(32)
+
+                while (header.size() < 32) {
+
+                    val remaining = 32 - header.size()
+
+                    val count = input.read(
+                        buffer,
+                        0,
+                        minOf(buffer.size, remaining)
+                    )
+
+                    if (count <= 0) break
+
+                    header.write(buffer, 0, count)
+                }
+
+            } ?: run {
+                showMessage(
+                    "Erro",
+                    "Não foi possível abrir default.xex."
+                )
+                return
+            }
+
+            val headerBytes = header.toByteArray()
+
+            if (headerBytes.isEmpty()) {
+                showMessage(
+                    "Erro",
+                    "O arquivo default.xex está vazio."
+                )
+                return
+            }
+
+            val result = analyzeHeader(headerBytes)
+
+            showMessage(
+                "Análise nativa do FIFA 15",
+                result
+            )
+
+        } catch (e: UnsatisfiedLinkError) {
+
+            showMessage(
+                "Erro JNI",
+                "A função analyzeHeader não foi encontrada na biblioteca nativa.\n\n" +
+                    (e.message ?: "")
+            )
+
+        } catch (e: Exception) {
+
+            showMessage(
+                "Erro na análise",
+                e.message ?: "Não foi possível analisar o arquivo."
+            )
+        }
+    }
+
     // VERIFICAÇÃO DA BIBLIOTECA NATIVA
 
     private fun checkNativeLibrary(): String {
+
         return if (nativeLibraryLoaded) {
+
             "Biblioteca nativa libfifa15.so carregada com sucesso.\n\n" +
                 "Arquitetura esperada: ARM64."
+
         } else {
+
             "Erro: biblioteca libfifa15.so não encontrada.\n\n" +
                 "Verifique a compilação C++ e a inclusão no APK."
         }
@@ -816,10 +930,11 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // BOTÃO VOLTAR DO ANDROID
+    // BOTÃO VOLTAR
 
     @Deprecated("Compatibilidade Android")
     override fun onBackPressed() {
+
         if (showingFolderScreen) {
             finish()
         } else {
