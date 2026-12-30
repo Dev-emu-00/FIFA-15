@@ -272,7 +272,7 @@ class MainActivity : Activity() {
                 dp(12)
             )
 
-            background = panel(color, 12, gold)
+            this.background = panel(color, 12, gold)
 
             isClickable = true
             isFocusable = true
@@ -493,7 +493,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(gold)
 
-            background = panel(
+            this.background = panel(
                 Color.argb(190, 10, 19, 27),
                 10,
                 gold
@@ -561,7 +561,7 @@ class MainActivity : Activity() {
                 dp(20)
             )
 
-            background = panel(
+            this.background = panel(
                 Color.argb(235, 15, 25, 34),
                 18,
                 gold
@@ -749,7 +749,6 @@ class MainActivity : Activity() {
                     gameFilesFound = false
                 }
 
-                // Após selecionar, abre a tela principal.
                 showMainScreen()
 
             } else if (requestCode == 101) {
@@ -834,12 +833,6 @@ class MainActivity : Activity() {
 
     @Deprecated("Compatibilidade Android")
     override fun onBackPressed() {
-
-        if (showingFolderScreen) {
-            // Não permite entrar no menu sem selecionar uma pasta.
-            finish()
-        } else {
-            finish()
-        }
+        finish()
     }
 }
