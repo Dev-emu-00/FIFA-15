@@ -840,15 +840,18 @@ class MainActivity : Activity() {
                 return
             }
 
+            // NOVO: LER ATÉ 64 KB DO ARQUIVO
+
             val header = ByteArrayOutputStream()
+            val maximumSize = 64 * 1024
 
             contentResolver.openInputStream(selectedXex)?.use { input ->
 
-                val buffer = ByteArray(32)
+                val buffer = ByteArray(4096)
 
-                while (header.size() < 32) {
+                while (header.size() < maximumSize) {
 
-                    val remaining = 32 - header.size()
+                    val remaining = maximumSize - header.size()
 
                     val count = input.read(
                         buffer,
@@ -856,7 +859,9 @@ class MainActivity : Activity() {
                         minOf(buffer.size, remaining)
                     )
 
-                    if (count <= 0) break
+                    if (count <= 0) {
+                        break
+                    }
 
                     header.write(buffer, 0, count)
                 }
@@ -871,13 +876,15 @@ class MainActivity : Activity() {
 
             val headerBytes = header.toByteArray()
 
-            if (headerBytes.isEmpty()) {
+            if (headerBytes.size < 24) {
                 showMessage(
                     "Erro",
-                    "O arquivo default.xex está vazio."
+                    "O arquivo default.xex é muito pequeno para uma análise XEX."
                 )
                 return
             }
+
+            // ENVIAR OS DADOS PARA A BIBLIOTECA NATIVA
 
             val result = analyzeHeader(headerBytes)
 
