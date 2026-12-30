@@ -30,6 +30,7 @@ class MainActivity : Activity() {
 
     private val gold = Color.rgb(224, 185, 91)
     private val red = Color.rgb(157, 28, 28)
+    private val dark = Color.rgb(12, 20, 29)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,6 +62,7 @@ class MainActivity : Activity() {
         radius: Int = 16,
         stroke: Int = gold
     ): GradientDrawable {
+
         return GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radius).toFloat()
@@ -74,6 +76,7 @@ class MainActivity : Activity() {
         color: Int = Color.WHITE,
         bold: Boolean = false
     ): TextView {
+
         return TextView(this).apply {
             text = value
             textSize = size
@@ -88,9 +91,14 @@ class MainActivity : Activity() {
 
     // FUNDO DE ESTÁDIO
 
-    private inner class StadiumBackground(context: Context) : View(context) {
+    private class StadiumBackground(context: Context) : View(context) {
 
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        // Correção: dp também existe dentro desta classe.
+        private fun dp(value: Int): Int {
+            return (value * resources.displayMetrics.density).toInt()
+        }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
@@ -116,7 +124,7 @@ class MainActivity : Activity() {
             canvas.drawRect(0f, 0f, w, h, paint)
             paint.shader = null
 
-            // Iluminação do estádio
+            // Iluminação do estádio.
 
             paint.color = Color.WHITE
             paint.alpha = 220
@@ -131,6 +139,7 @@ class MainActivity : Activity() {
             )
 
             for ((x, y) in positions) {
+
                 canvas.drawCircle(
                     w * x,
                     h * y,
@@ -151,7 +160,7 @@ class MainActivity : Activity() {
                 )
             }
 
-            // Arquibancadas
+            // Arquibancadas.
 
             paint.color = Color.rgb(40, 49, 58)
             paint.alpha = 180
@@ -165,6 +174,7 @@ class MainActivity : Activity() {
             )
 
             for (i in 0..8) {
+
                 paint.color = if (i % 2 == 0) {
                     Color.rgb(75, 85, 93)
                 } else {
@@ -182,7 +192,7 @@ class MainActivity : Activity() {
                 )
             }
 
-            // Gramado
+            // Gramado.
 
             paint.shader = LinearGradient(
                 0f,
@@ -194,10 +204,17 @@ class MainActivity : Activity() {
                 Shader.TileMode.CLAMP
             )
 
-            canvas.drawRect(0f, h * 0.55f, w, h, paint)
+            canvas.drawRect(
+                0f,
+                h * 0.55f,
+                w,
+                h,
+                paint
+            )
+
             paint.shader = null
 
-            // Marcações do campo
+            // Marcações do campo.
 
             paint.color = Color.WHITE
             paint.alpha = 65
@@ -225,9 +242,12 @@ class MainActivity : Activity() {
     }
 
     private fun createBackground(): FrameLayout {
+
         return FrameLayout(this).apply {
+
             addView(
                 StadiumBackground(this@MainActivity),
+
                 FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -246,6 +266,7 @@ class MainActivity : Activity() {
     ): LinearLayout {
 
         return LinearLayout(this).apply {
+
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
 
@@ -256,13 +277,26 @@ class MainActivity : Activity() {
                 dp(12)
             )
 
-            setBackground(panel(color, 12, gold))
+            this.background = panel(color, 12, gold)
 
             isClickable = true
             isFocusable = true
 
-            addView(makeText(title, 23f, gold, true))
-            addView(makeText(subtitle, 13f))
+            addView(
+                makeText(
+                    title,
+                    23f,
+                    gold,
+                    true
+                )
+            )
+
+            addView(
+                makeText(
+                    subtitle,
+                    13f
+                )
+            )
 
             setOnClickListener {
                 try {
@@ -281,10 +315,12 @@ class MainActivity : Activity() {
 
     private fun showMainScreen() {
 
-        val rootLayout = createBackground()
+        val background = createBackground()
+
         val scroll = ScrollView(this)
 
         val content = LinearLayout(this).apply {
+
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
 
@@ -295,6 +331,8 @@ class MainActivity : Activity() {
                 dp(20)
             )
         }
+
+        // LOGOTIPO
 
         val logo = makeText(
             "EA SPORTS   FIFA 15",
@@ -319,8 +357,15 @@ class MainActivity : Activity() {
         )
 
         content.addView(
-            makeText("ULTIMATE TEAM", 18f, gold, true)
+            makeText(
+                "ULTIMATE TEAM",
+                18f,
+                gold,
+                true
+            )
         )
+
+        // FRASE PRINCIPAL
 
         val slogan = makeText(
             "O futebol mais real,\nagora no Android!",
@@ -329,7 +374,13 @@ class MainActivity : Activity() {
             true
         )
 
-        slogan.setPadding(0, dp(20), 0, dp(25))
+        slogan.setPadding(
+            0,
+            dp(20),
+            0,
+            dp(25)
+        )
+
         content.addView(slogan)
 
         // MENU HORIZONTAL
@@ -343,11 +394,31 @@ class MainActivity : Activity() {
         }
 
         val buttons = listOf(
-            Triple("⚽\nJogar Agora", "Entre em campo!", red),
-            Triple("🧩\nPatches", "Explore os patches!", Color.rgb(25, 37, 45)),
-            Triple("☷\nConfigurações", "Ajuste sua experiência!", Color.rgb(25, 37, 45)),
-            Triple("📁\nAdicionar Arquivo", "Selecione o jogo!", Color.rgb(25, 37, 45)),
-            Triple("➜\nSair", "Fechar o aplicativo.", Color.rgb(25, 37, 45))
+            Triple(
+                "⚽\nJogar Agora",
+                "Entre em campo!",
+                red
+            ),
+            Triple(
+                "🧩\nPatches",
+                "Explore os patches!",
+                Color.rgb(25, 37, 45)
+            ),
+            Triple(
+                "☷\nConfigurações",
+                "Ajuste sua experiência!",
+                Color.rgb(25, 37, 45)
+            ),
+            Triple(
+                "📁\nAdicionar Arquivo",
+                "Selecione o jogo!",
+                Color.rgb(25, 37, 45)
+            ),
+            Triple(
+                "➜\nSair",
+                "Fechar o aplicativo.",
+                Color.rgb(25, 37, 45)
+            )
         )
 
         for ((index, item) in buttons.withIndex()) {
@@ -356,19 +427,18 @@ class MainActivity : Activity() {
 
                 0 -> {
                     {
-                        try {
-                            checkGameFiles()
-                        } catch (_: Exception) {
-                            gameFilesFound = false
-                        }
+                        checkGameFiles()
 
                         if (gameFilesFound) {
+
                             showMessage(
                                 "FIFA 15",
                                 "Arquivos principais encontrados.\n\n" +
-                                    "O runtime Xbox 360 ainda precisa ser integrado."
+                                "O runtime Xbox 360 ainda precisa ser integrado."
                             )
+
                         } else {
+
                             showMessage(
                                 "FIFA 15",
                                 "Selecione a pasta original do jogo em Adicionar Arquivo."
@@ -417,11 +487,17 @@ class MainActivity : Activity() {
 
             menu.addView(
                 button,
+
                 LinearLayout.LayoutParams(
                     dp(150),
                     dp(112)
                 ).apply {
-                    setMargins(dp(5), dp(8), dp(5), dp(8))
+                    setMargins(
+                        dp(5),
+                        dp(8),
+                        dp(5),
+                        dp(8)
+                    )
                 }
             )
         }
@@ -430,30 +506,38 @@ class MainActivity : Activity() {
 
         content.addView(
             horizontal,
+
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
 
+        // STATUS DA PASTA
+
         val status = when {
-            gameFolder == null -> "NENHUMA PASTA SELECIONADA"
-            gameFilesFound -> "✓ ARQUIVOS PRINCIPAIS ENCONTRADOS"
-            else -> "⚠ PASTA SELECIONADA - VERIFICAÇÃO INCOMPLETA"
+
+            gameFolder == null ->
+                "NENHUMA PASTA SELECIONADA"
+
+            gameFilesFound ->
+                "✓ ARQUIVOS PRINCIPAIS ENCONTRADOS"
+
+            else ->
+                "⚠ PASTA SELECIONADA - VERIFICAÇÃO INCOMPLETA"
         }
 
         val statusPanel = TextView(this).apply {
+
             text = status
             textSize = 13f
             gravity = Gravity.CENTER
             setTextColor(gold)
 
-            setBackground(
-                panel(
-                    Color.argb(190, 10, 19, 27),
-                    10,
-                    gold
-                )
+            this.background = panel(
+                Color.argb(190, 10, 19, 27),
+                10,
+                gold
             )
 
             setPadding(
@@ -466,34 +550,42 @@ class MainActivity : Activity() {
 
         content.addView(
             statusPanel,
+
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                setMargins(0, dp(25), 0, dp(10))
+                setMargins(
+                    0,
+                    dp(25),
+                    0,
+                    dp(10)
+                )
             }
         )
 
         scroll.addView(content)
 
-        rootLayout.addView(
+        background.addView(
             scroll,
+
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
 
-        setContentView(rootLayout)
+        setContentView(background)
     }
 
     // TELA ADICIONAR ARQUIVO
 
     private fun showFolderScreen() {
 
-        val rootLayout = createBackground()
+        val background = createBackground()
 
         val container = LinearLayout(this).apply {
+
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
 
@@ -506,6 +598,7 @@ class MainActivity : Activity() {
         }
 
         val panelLayout = LinearLayout(this).apply {
+
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
 
@@ -516,29 +609,47 @@ class MainActivity : Activity() {
                 dp(25)
             )
 
-            setBackground(
-                panel(
-                    Color.argb(235, 15, 25, 34),
-                    18,
-                    gold
-                )
+            // Correção: referência explícita ao background da View.
+            this.background = panel(
+                Color.argb(235, 15, 25, 34),
+                18,
+                gold
             )
         }
 
         panelLayout.addView(
-            makeText("EA SPORTS", 35f, gold, true)
+            makeText(
+                "EA SPORTS",
+                35f,
+                gold,
+                true
+            )
         )
 
         panelLayout.addView(
-            makeText("FIFA 15", 42f, Color.WHITE, true)
+            makeText(
+                "FIFA 15",
+                42f,
+                Color.WHITE,
+                true
+            )
         )
 
         panelLayout.addView(
-            makeText("━━━━━━━━━━━━━━━━", 15f, gold)
+            makeText(
+                "━━━━━━━━━━━━━━━━",
+                15f,
+                gold
+            )
         )
 
         panelLayout.addView(
-            makeText("FIFA 15", 17f, gold, true)
+            makeText(
+                "FIFA 15",
+                17f,
+                gold,
+                true
+            )
         )
 
         val description = makeText(
@@ -565,6 +676,7 @@ class MainActivity : Activity() {
 
         panelLayout.addView(
             select,
+
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(85)
@@ -581,6 +693,7 @@ class MainActivity : Activity() {
 
         container.addView(
             panelLayout,
+
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -597,34 +710,44 @@ class MainActivity : Activity() {
 
         container.addView(
             back,
+
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(75)
             ).apply {
-                setMargins(0, dp(18), 0, 0)
+                setMargins(
+                    0,
+                    dp(18),
+                    0,
+                    0
+                )
             }
         )
 
-        rootLayout.addView(
+        background.addView(
             container,
+
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
 
-        setContentView(rootLayout)
+        setContentView(background)
     }
 
     // SELEÇÃO DE PASTA
 
     private fun selectGameFolder() {
 
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+        val intent = Intent(
+            Intent.ACTION_OPEN_DOCUMENT_TREE
+        ).apply {
+
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
             )
         }
 
@@ -635,12 +758,19 @@ class MainActivity : Activity() {
 
     private fun selectGameFile() {
 
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        val intent = Intent(
+            Intent.ACTION_OPEN_DOCUMENT
+        ).apply {
+
             type = "*/*"
 
-            addCategory(Intent.CATEGORY_OPENABLE)
+            addCategory(
+                Intent.CATEGORY_OPENABLE
+            )
 
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
         }
 
         startActivityForResult(intent, 101)
@@ -654,7 +784,12 @@ class MainActivity : Activity() {
         resultCode: Int,
         data: Intent?
     ) {
-        super.onActivityResult(requestCode, resultCode, data)
+
+        super.onActivityResult(
+            requestCode,
+            resultCode,
+            data
+        )
 
         if (resultCode != RESULT_OK || data?.data == null) {
             return
@@ -663,14 +798,16 @@ class MainActivity : Activity() {
         val uri = data.data!!
 
         try {
+
             if (requestCode == 100) {
 
                 val flags = data.flags and (
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    )
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
 
                 if (flags != 0) {
+
                     contentResolver.takePersistableUriPermission(
                         uri,
                         flags
@@ -680,10 +817,14 @@ class MainActivity : Activity() {
                 gameFolder = uri
 
                 prefs.edit()
-                    .putString("game_folder", uri.toString())
+                    .putString(
+                        "game_folder",
+                        uri.toString()
+                    )
                     .apply()
 
                 checkGameFiles()
+
                 showMainScreen()
 
             } else if (requestCode == 101) {
@@ -691,11 +832,12 @@ class MainActivity : Activity() {
                 showMessage(
                     "Arquivo selecionado",
                     "Arquivo:\n$uri\n\n" +
-                        "O arquivo foi selecionado, mas ainda não foi carregado pelo runtime."
+                    "O arquivo foi selecionado, mas ainda não foi carregado pelo runtime."
                 )
             }
 
         } catch (e: Exception) {
+
             showMessage(
                 "Erro",
                 e.message ?: "Não foi possível selecionar o arquivo."
@@ -709,7 +851,8 @@ class MainActivity : Activity() {
 
         val uri = gameFolder ?: return
 
-        val documentId = DocumentsContract.getTreeDocumentId(uri)
+        val documentId =
+            DocumentsContract.getTreeDocumentId(uri)
 
         val childrenUri =
             DocumentsContract.buildChildDocumentsUriUsingTree(
@@ -721,12 +864,15 @@ class MainActivity : Activity() {
 
         contentResolver.query(
             childrenUri,
+
             arrayOf(
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME
             ),
+
             null,
             null,
             null
+
         )?.use { cursor ->
 
             val index = cursor.getColumnIndex(
@@ -734,6 +880,7 @@ class MainActivity : Activity() {
             )
 
             while (cursor.moveToNext()) {
+
                 if (index >= 0) {
                     found.add(cursor.getString(index))
                 }
@@ -741,8 +888,12 @@ class MainActivity : Activity() {
         }
 
         gameFilesFound =
-            found.any { it.equals("default.xex", true) } &&
-                found.any { it.equals("data", true) }
+            found.any {
+                it.equals("default.xex", true)
+            } &&
+            found.any {
+                it.equals("data", true)
+            }
     }
 
     // MENSAGENS
@@ -751,6 +902,7 @@ class MainActivity : Activity() {
         title: String,
         message: String
     ) {
+
         AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)
