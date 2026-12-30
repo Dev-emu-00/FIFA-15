@@ -49,6 +49,10 @@ jobs:
       - name: Compilar APK ARM64
         run: gradle --no-daemon assembleDebug
 
+      - name: Verificar nome interno do aplicativo
+        run: |
+          $ANDROID_HOME/build-tools/35.0.0/aapt dump badging app/build/outputs/apk/debug/app-debug.apk | grep "application-label"
+
       - name: Renomear APK
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/FIFA 15.apk"
