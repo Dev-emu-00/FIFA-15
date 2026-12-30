@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.os.Bundle
 import android.content.Intent
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.graphics.Color
@@ -879,10 +881,7 @@ class MainActivity : Activity() {
 
             val result = analyzeHeader(headerBytes)
 
-            showMessage(
-                "Análise nativa do FIFA 15",
-                result
-            )
+            showAnalysisDialog(result)
 
         } catch (e: UnsatisfiedLinkError) {
 
@@ -899,6 +898,78 @@ class MainActivity : Activity() {
                 e.message ?: "Não foi possível analisar o arquivo."
             )
         }
+    }
+
+    // JANELA DA ANÁLISE COM BOTÃO COPIAR TUDO
+
+    private fun showAnalysisDialog(result: String) {
+
+        val textView = TextView(this).apply {
+            text = result
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setPadding(
+                dp(14),
+                dp(12),
+                dp(14),
+                dp(12)
+            )
+            gravity = Gravity.START
+            setTextIsSelectable(true)
+        }
+
+        val scrollView = ScrollView(this).apply {
+            addView(
+                textView,
+                ScrollView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+            setBackgroundColor(Color.rgb(24, 34, 43))
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Análise nativa do FIFA 15")
+            .setView(scrollView)
+            .setPositiveButton("OK", null)
+            .setNeutralButton("COPIAR TUDO", null)
+            .create()
+
+        dialog.setOnShowListener {
+
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                ?.setOnClickListener {
+
+                    try {
+                        val clipboard =
+                            getSystemService(Context.CLIPBOARD_SERVICE)
+                                as ClipboardManager
+
+                        val clip = ClipData.newPlainText(
+                            "Análise nativa do FIFA 15",
+                            result
+                        )
+
+                        clipboard.setPrimaryClip(clip)
+
+                        Toast.makeText(
+                            this,
+                            "Relatório completo copiado!",
+                            Toast.LENGTH_SHORT
+                        ).show()
+
+                    } catch (e: Exception) {
+
+                        showMessage(
+                            "Erro ao copiar",
+                            e.message ?: "Não foi possível copiar o relatório."
+                        )
+                    }
+                }
+        }
+
+        dialog.show()
     }
 
     // VERIFICAÇÃO DA BIBLIOTECA NATIVA
