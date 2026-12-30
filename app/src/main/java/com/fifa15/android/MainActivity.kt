@@ -921,7 +921,7 @@ class MainActivity : Activity() {
         val scrollView = ScrollView(this).apply {
             addView(
                 textView,
-                ScrollView.LayoutParams(
+                ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
