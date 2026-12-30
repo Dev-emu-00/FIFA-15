@@ -127,9 +127,9 @@ class MainActivity : Activity() {
         }
 
         val description = TextView(this).apply {
-            text = "\nFIFA 15 NATIVE PORT TOOL\n\n"
-            text += "Selecione a pasta que contém os arquivos "
-            text += "originais do FIFA 15 de Xbox 360."
+            text = "\nFIFA 15 NATIVE PORT TOOL\n\n" +
+                    "Selecione a pasta que contém os arquivos " +
+                    "originais do FIFA 15 de Xbox 360."
             textSize = 17f
             gravity = Gravity.CENTER
             setTextColor(Color.LTGRAY)
@@ -196,6 +196,15 @@ class MainActivity : Activity() {
             } catch (e: Throwable) {
                 showError(e)
             }
+        }
+
+        if (requestCode == 101 && resultCode == RESULT_OK) {
+            val fileUri = data?.data ?: return
+
+            showMessage(
+                "Arquivo selecionado",
+                "URI do arquivo:\n$fileUri"
+            )
         }
     }
 
@@ -265,8 +274,8 @@ class MainActivity : Activity() {
         content.addView(header)
 
         val hero = TextView(this).apply {
-            text = "\n\nFIFA 15\n\nULTIMATE TEAM\n\n"
-            text += "O futebol mais real\nno Android\n\n"
+            text = "\n\nFIFA 15\n\nULTIMATE TEAM\n\n" +
+                    "O futebol mais real\nno Android\n\n"
             textSize = 27f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
