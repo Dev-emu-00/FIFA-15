@@ -34,6 +34,8 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             false
         }
+
+        private const val MAX_XEX_SIZE = 128L * 1024L * 1024L
     }
 
     external fun analyzeHeader(input: ByteArray): String
@@ -280,18 +282,13 @@ class MainActivity : Activity() {
                 dp(12)
             )
 
-            this.background = panel(color, 12, gold)
+            background = panel(color, 12, gold)
 
             isClickable = true
             isFocusable = true
 
-            addView(
-                makeText(title, 23f, gold, true)
-            )
-
-            addView(
-                makeText(subtitle, 13f)
-            )
+            addView(makeText(title, 23f, gold, true))
+            addView(makeText(subtitle, 13f))
 
             setOnClickListener {
                 try {
@@ -350,12 +347,7 @@ class MainActivity : Activity() {
         )
 
         content.addView(
-            makeText(
-                "ULTIMATE TEAM",
-                18f,
-                gold,
-                true
-            )
+            makeText("ULTIMATE TEAM", 18f, gold, true)
         )
 
         val slogan = makeText(
@@ -365,13 +357,7 @@ class MainActivity : Activity() {
             true
         )
 
-        slogan.setPadding(
-            0,
-            dp(20),
-            0,
-            dp(25)
-        )
-
+        slogan.setPadding(0, dp(20), 0, dp(25))
         content.addView(slogan)
 
         val horizontal = HorizontalScrollView(this).apply {
@@ -395,9 +381,7 @@ class MainActivity : Activity() {
             val action: () -> Unit = when (index) {
 
                 0 -> {
-                    {
-                        analyzeGameExecutable()
-                    }
+                    { analyzeGameExecutable() }
                 }
 
                 1 -> {
@@ -419,15 +403,11 @@ class MainActivity : Activity() {
                 }
 
                 3 -> {
-                    {
-                        showFolderScreen()
-                    }
+                    { showFolderScreen() }
                 }
 
                 else -> {
-                    {
-                        finish()
-                    }
+                    { finish() }
                 }
             }
 
@@ -444,12 +424,7 @@ class MainActivity : Activity() {
                     dp(150),
                     dp(112)
                 ).apply {
-                    setMargins(
-                        dp(5),
-                        dp(8),
-                        dp(5),
-                        dp(8)
-                    )
+                    setMargins(dp(5), dp(8), dp(5), dp(8))
                 }
             )
         }
@@ -481,18 +456,13 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(gold)
 
-            this.background = panel(
+            background = panel(
                 Color.argb(190, 10, 19, 27),
                 10,
                 gold
             )
 
-            setPadding(
-                dp(12),
-                dp(15),
-                dp(12),
-                dp(15)
-            )
+            setPadding(dp(12), dp(15), dp(12), dp(15))
         }
 
         content.addView(
@@ -530,43 +500,25 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
 
-            setPadding(
-                dp(22),
-                dp(20),
-                dp(22),
-                dp(20)
-            )
+            setPadding(dp(22), dp(20), dp(22), dp(20))
         }
 
         val panelLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
 
-            setPadding(
-                dp(18),
-                dp(20),
-                dp(18),
-                dp(20)
-            )
+            setPadding(dp(18), dp(20), dp(18), dp(20))
 
-            this.background = panel(
+            background = panel(
                 Color.argb(235, 15, 25, 34),
                 18,
                 gold
             )
         }
 
-        panelLayout.addView(
-            makeText("EA SPORTS", 35f, gold, true)
-        )
-
-        panelLayout.addView(
-            makeText("FIFA 15", 42f, Color.WHITE, true)
-        )
-
-        panelLayout.addView(
-            makeText("━━━━━━━━━━━━━━━━", 15f, gold)
-        )
+        panelLayout.addView(makeText("EA SPORTS", 35f, gold, true))
+        panelLayout.addView(makeText("FIFA 15", 42f, Color.WHITE, true))
+        panelLayout.addView(makeText("━━━━━━━━━━━━━━━━", 15f, gold))
 
         panelLayout.addView(
             makeText(
@@ -582,13 +534,7 @@ class MainActivity : Activity() {
             17f
         )
 
-        description.setPadding(
-            dp(5),
-            dp(15),
-            dp(5),
-            dp(15)
-        )
-
+        description.setPadding(dp(5), dp(15), dp(5), dp(15))
         panelLayout.addView(description)
 
         val select = makeButton(
@@ -676,10 +622,7 @@ class MainActivity : Activity() {
                     )
 
                 if (flags != 0) {
-                    contentResolver.takePersistableUriPermission(
-                        uri,
-                        flags
-                    )
+                    contentResolver.takePersistableUriPermission(uri, flags)
                 }
 
                 gameFolder = uri
@@ -723,9 +666,7 @@ class MainActivity : Activity() {
 
         contentResolver.query(
             childrenUri,
-            arrayOf(
-                Document.COLUMN_DISPLAY_NAME
-            ),
+            arrayOf(Document.COLUMN_DISPLAY_NAME),
             null,
             null,
             null
@@ -743,15 +684,111 @@ class MainActivity : Activity() {
         }
 
         gameFilesFound =
-            found.any {
-                it.equals("default.xex", true)
-            } &&
-                found.any {
-                    it.equals("data", true)
-                }
+            found.any { it.equals("default.xex", true) } &&
+                found.any { it.equals("data", true) }
     }
 
-    // LEITURA DO DEFAULT.XEX E ANÁLISE NATIVA
+    // LOCALIZAR DEFAULT.XEX
+
+    private fun findDefaultXex(treeUri: Uri): Uri? {
+
+        val treeDocumentId =
+            DocumentsContract.getTreeDocumentId(treeUri)
+
+        val childrenUri =
+            DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri,
+                treeDocumentId
+            )
+
+        var xexUri: Uri? = null
+
+        contentResolver.query(
+            childrenUri,
+            arrayOf(
+                Document.COLUMN_DOCUMENT_ID,
+                Document.COLUMN_DISPLAY_NAME
+            ),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+
+            val idIndex = cursor.getColumnIndex(
+                Document.COLUMN_DOCUMENT_ID
+            )
+
+            val nameIndex = cursor.getColumnIndex(
+                Document.COLUMN_DISPLAY_NAME
+            )
+
+            while (cursor.moveToNext()) {
+
+                if (idIndex >= 0 && nameIndex >= 0) {
+
+                    val name = cursor.getString(nameIndex)
+
+                    if (name.equals("default.xex", ignoreCase = true)) {
+
+                        val documentId = cursor.getString(idIndex)
+
+                        xexUri =
+                            DocumentsContract.buildDocumentUriUsingTree(
+                                treeUri,
+                                documentId
+                            )
+
+                        break
+                    }
+                }
+            }
+        }
+
+        return xexUri
+    }
+
+    // NOVO: LER O ARQUIVO XEX COMPLETO
+
+    private fun readCompleteXex(uri: Uri): ByteArray {
+
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+
+        var totalRead = 0L
+
+        contentResolver.openInputStream(uri)?.use { input ->
+
+            while (true) {
+
+                val count = input.read(buffer)
+
+                if (count == -1) {
+                    break
+                }
+
+                if (count == 0) {
+                    continue
+                }
+
+                totalRead += count.toLong()
+
+                if (totalRead > MAX_XEX_SIZE) {
+                    throw IllegalStateException(
+                        "O arquivo ultrapassa o limite de segurança de 128 MiB."
+                    )
+                }
+
+                output.write(buffer, 0, count)
+            }
+
+        } ?: throw IllegalStateException(
+            "Não foi possível abrir default.xex."
+        )
+
+        return output.toByteArray()
+    }
+
+    // ANÁLISE COMPLETA DO DEFAULT.XEX
 
     private fun analyzeGameExecutable() {
 
@@ -773,138 +810,99 @@ class MainActivity : Activity() {
             return
         }
 
-        try {
-            val treeDocumentId =
-                DocumentsContract.getTreeDocumentId(treeUri)
-
-            val childrenUri =
-                DocumentsContract.buildChildDocumentsUriUsingTree(
-                    treeUri,
-                    treeDocumentId
-                )
-
-            var xexUri: Uri? = null
-
-            contentResolver.query(
-                childrenUri,
-                arrayOf(
-                    Document.COLUMN_DOCUMENT_ID,
-                    Document.COLUMN_DISPLAY_NAME
-                ),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-
-                val idIndex = cursor.getColumnIndex(
-                    Document.COLUMN_DOCUMENT_ID
-                )
-
-                val nameIndex = cursor.getColumnIndex(
-                    Document.COLUMN_DISPLAY_NAME
-                )
-
-                while (cursor.moveToNext()) {
-
-                    if (idIndex >= 0 && nameIndex >= 0) {
-
-                        val name = cursor.getString(nameIndex)
-
-                        if (name.equals(
-                                "default.xex",
-                                ignoreCase = true
-                            )
-                        ) {
-
-                            val documentId = cursor.getString(idIndex)
-
-                            xexUri =
-                                DocumentsContract.buildDocumentUriUsingTree(
-                                    treeUri,
-                                    documentId
-                                )
-
-                            break
-                        }
-                    }
-                }
-            }
-
-            val selectedXex = xexUri
-
-            if (selectedXex == null) {
-                showMessage(
-                    "FIFA 15",
-                    "Não foi encontrado default.xex na pasta selecionada."
-                )
-                return
-            }
-
-            // NOVO: LER ATÉ 64 KB DO ARQUIVO
-
-            val header = ByteArrayOutputStream()
-            val maximumSize = 64 * 1024
-
-            contentResolver.openInputStream(selectedXex)?.use { input ->
-
-                val buffer = ByteArray(4096)
-
-                while (header.size() < maximumSize) {
-
-                    val remaining = maximumSize - header.size()
-
-                    val count = input.read(
-                        buffer,
-                        0,
-                        minOf(buffer.size, remaining)
-                    )
-
-                    if (count <= 0) {
-                        break
-                    }
-
-                    header.write(buffer, 0, count)
-                }
-
-            } ?: run {
-                showMessage(
-                    "Erro",
-                    "Não foi possível abrir default.xex."
-                )
-                return
-            }
-
-            val headerBytes = header.toByteArray()
-
-            if (headerBytes.size < 24) {
-                showMessage(
-                    "Erro",
-                    "O arquivo default.xex é muito pequeno para uma análise XEX."
-                )
-                return
-            }
-
-            // ENVIAR OS DADOS PARA A BIBLIOTECA NATIVA
-
-            val result = analyzeHeader(headerBytes)
-
-            showAnalysisDialog(result)
-
-        } catch (e: UnsatisfiedLinkError) {
-
-            showMessage(
-                "Erro JNI",
-                "A função analyzeHeader não foi encontrada na biblioteca nativa.\n\n" +
-                    (e.message ?: "")
-            )
-
+        val selectedXex = try {
+            findDefaultXex(treeUri)
         } catch (e: Exception) {
-
             showMessage(
-                "Erro na análise",
-                e.message ?: "Não foi possível analisar o arquivo."
+                "Erro",
+                e.message ?: "Não foi possível localizar default.xex."
             )
+            return
         }
+
+        if (selectedXex == null) {
+            showMessage(
+                "FIFA 15",
+                "Não foi encontrado default.xex na pasta selecionada."
+            )
+            return
+        }
+
+        val progress = AlertDialog.Builder(this)
+            .setTitle("Analisando FIFA 15")
+            .setMessage(
+                "Lendo o arquivo default.xex completo...\n\n" +
+                    "Aguarde. Esta operação pode levar alguns instantes."
+            )
+            .setCancelable(false)
+            .create()
+
+        progress.show()
+
+        Thread {
+
+            try {
+
+                // LER TODOS OS BYTES DO ARQUIVO
+
+                val xexBytes = readCompleteXex(selectedXex)
+
+                if (xexBytes.size < 24) {
+                    throw IllegalStateException(
+                        "O arquivo default.xex é muito pequeno para uma análise XEX."
+                    )
+                }
+
+                // ENVIAR O ARQUIVO COMPLETO PARA O C++
+
+                val result = analyzeHeader(xexBytes)
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+
+                    showAnalysisDialog(result)
+                }
+
+            } catch (e: UnsatisfiedLinkError) {
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+
+                    showMessage(
+                        "Erro JNI",
+                        "A função analyzeHeader não foi encontrada na biblioteca nativa.\n\n" +
+                            (e.message ?: "")
+                    )
+                }
+
+            } catch (e: Exception) {
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+
+                    showMessage(
+                        "Erro na análise",
+                        e.message ?: "Não foi possível analisar o arquivo."
+                    )
+                }
+            }
+
+        }.start()
     }
 
     // JANELA DA ANÁLISE COM BOTÃO COPIAR TUDO
@@ -915,12 +913,14 @@ class MainActivity : Activity() {
             text = result
             textSize = 14f
             setTextColor(Color.WHITE)
+
             setPadding(
                 dp(14),
                 dp(12),
                 dp(14),
                 dp(12)
             )
+
             gravity = Gravity.START
             setTextIsSelectable(true)
         }
@@ -933,6 +933,7 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
+
             setBackgroundColor(Color.rgb(24, 34, 43))
         }
 
