@@ -4,42 +4,43 @@
 #include <sstream>
 #include <iomanip>
 #include <string>
+#include <vector>
 #include <algorithm>
 #include <limits>
 
-static uint16_t readBE16(const uint8_t* data, size_t offset) {
-    return (static_cast<uint16_t>(data[offset]) << 8) |
-           static_cast<uint16_t>(data[offset + 1]);
+// ============================================================
+// LEITURA DE VALORES
+// ============================================================
+
+static uint16_t readBE16(const uint8_t* p) {
+    return (static_cast<uint16_t>(p[0]) << 8) |
+           static_cast<uint16_t>(p[1]);
 }
 
-static uint32_t readBE32(const uint8_t* data, size_t offset) {
-    return (static_cast<uint32_t>(data[offset]) << 24) |
-           (static_cast<uint32_t>(data[offset + 1]) << 16) |
-           (static_cast<uint32_t>(data[offset + 2]) << 8) |
-           static_cast<uint32_t>(data[offset + 3]);
+static uint32_t readBE32(const uint8_t* p) {
+    return (static_cast<uint32_t>(p[0]) << 24) |
+           (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) |
+           static_cast<uint32_t>(p[3]);
+}
+
+static uint32_t readLE32(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) |
+           (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
 }
 
 static std::string hexValue(uint32_t value) {
     std::ostringstream out;
-
-    out << "0x"
-        << std::uppercase
-        << std::hex
-        << std::setw(8)
-        << std::setfill('0')
-        << value;
-
+    out << "0x" << std::uppercase << std::hex
+        << std::setw(8) << std::setfill('0') << value;
     return out.str();
 }
 
 static std::string hexValue64(uint64_t value) {
     std::ostringstream out;
-
-    out << "0x"
-        << std::uppercase
-        << std::hex
-        << value;
-
+    out << "0x" << std::uppercase << std::hex << value;
     return out.str();
 }
 
@@ -58,35 +59,640 @@ static std::string hexPreview(
 ) {
     std::ostringstream out;
 
-    for (size_t i = 0; i < size; i++) {
-        if (i > 0) {
-            out << " ";
-        }
+    for (size_t i = 0; i < size; ++i) {
+        if (i != 0) out << " ";
 
-        out << std::uppercase
-            << std::hex
-            << std::setw(2)
-            << std::setfill('0')
+        out << std::uppercase << std::hex
+            << std::setw(2) << std::setfill('0')
             << static_cast<unsigned int>(data[i]);
     }
 
     return out.str();
 }
 
-static std::string describeOptionalHeader(uint32_t sizeClass) {
-    if (sizeClass == 0x00) {
-        return "Valor de 32 bits armazenado diretamente";
+// ============================================================
+// AES-128
+// Implementacao interna para evitar dependencia externa.
+// ============================================================
+
+static uint8_t gfMultiply(uint8_t a, uint8_t b) {
+    uint8_t result = 0;
+
+    for (int i = 0; i < 8; ++i) {
+        if (b & 1) result ^= a;
+
+        const bool highBit = (a & 0x80) != 0;
+        a <<= 1;
+
+        if (highBit) a ^= 0x1B;
+
+        b >>= 1;
     }
 
-    if (sizeClass == 0x01) {
-        return "Valor inline (4 bytes)";
+    return result;
+}
+
+static uint8_t rotateByte(uint8_t value, unsigned int count) {
+    return static_cast<uint8_t>(
+        (value << count) | (value >> (8 - count))
+    );
+}
+
+static uint8_t gfPower(uint8_t value, unsigned int exponent) {
+    uint8_t result = 1;
+
+    while (exponent != 0) {
+        if (exponent & 1) {
+            result = gfMultiply(result, value);
+        }
+
+        value = gfMultiply(value, value);
+        exponent >>= 1;
     }
 
-    if (sizeClass == 0xFF) {
-        return "Estrutura externa de tamanho variavel";
+    return result;
+}
+
+struct AesTables {
+    uint8_t sbox[256];
+    uint8_t inverseSbox[256];
+
+    AesTables() {
+        for (unsigned int i = 0; i < 256; ++i) {
+            const uint8_t value = static_cast<uint8_t>(i);
+
+            const uint8_t inverse =
+                value == 0 ? 0 : gfPower(value, 254);
+
+            const uint8_t substituted =
+                inverse ^
+                rotateByte(inverse, 1) ^
+                rotateByte(inverse, 2) ^
+                rotateByte(inverse, 3) ^
+                rotateByte(inverse, 4) ^
+                0x63;
+
+            sbox[i] = substituted;
+            inverseSbox[substituted] = value;
+        }
+    }
+};
+
+static const AesTables& getAesTables() {
+    static const AesTables tables;
+    return tables;
+}
+
+static void aesExpandKey(
+    const uint8_t key[16],
+    uint8_t expanded[176]
+) {
+    const AesTables& tables = getAesTables();
+
+    for (int i = 0; i < 16; ++i) {
+        expanded[i] = key[i];
     }
 
-    return "Estrutura externa de tamanho fixo";
+    uint8_t rcon = 1;
+    int generated = 16;
+
+    uint8_t temp[4];
+
+    while (generated < 176) {
+        for (int i = 0; i < 4; ++i) {
+            temp[i] = expanded[generated - 4 + i];
+        }
+
+        if (generated % 16 == 0) {
+            const uint8_t first = temp[0];
+
+            temp[0] = tables.sbox[temp[1]];
+            temp[1] = tables.sbox[temp[2]];
+            temp[2] = tables.sbox[temp[3]];
+            temp[3] = tables.sbox[first];
+
+            temp[0] ^= rcon;
+            rcon = gfMultiply(rcon, 2);
+        }
+
+        for (int i = 0; i < 4; ++i) {
+            expanded[generated] =
+                expanded[generated - 16] ^ temp[i];
+
+            ++generated;
+        }
+    }
+}
+
+static void aesAddRoundKey(
+    uint8_t state[16],
+    const uint8_t* roundKey
+) {
+    for (int i = 0; i < 16; ++i) {
+        state[i] ^= roundKey[i];
+    }
+}
+
+static void aesInverseSubBytes(uint8_t state[16]) {
+    const AesTables& tables = getAesTables();
+
+    for (int i = 0; i < 16; ++i) {
+        state[i] = tables.inverseSbox[state[i]];
+    }
+}
+
+static void aesInverseShiftRows(uint8_t state[16]) {
+    uint8_t temp;
+
+    // Linha 1: deslocamento para a direita em 1.
+    temp = state[13];
+    state[13] = state[9];
+    state[9] = state[5];
+    state[5] = state[1];
+    state[1] = temp;
+
+    // Linha 2: deslocamento para a direita em 2.
+    temp = state[2];
+    state[2] = state[10];
+    state[10] = temp;
+
+    temp = state[6];
+    state[6] = state[14];
+    state[14] = temp;
+
+    // Linha 3: deslocamento para a direita em 3.
+    temp = state[3];
+    state[3] = state[7];
+    state[7] = state[11];
+    state[11] = state[15];
+    state[15] = temp;
+}
+
+static void aesInverseMixColumns(uint8_t state[16]) {
+    for (int column = 0; column < 4; ++column) {
+        const int i = column * 4;
+
+        const uint8_t a = state[i];
+        const uint8_t b = state[i + 1];
+        const uint8_t c = state[i + 2];
+        const uint8_t d = state[i + 3];
+
+        state[i] =
+            gfMultiply(a, 14) ^
+            gfMultiply(b, 11) ^
+            gfMultiply(c, 13) ^
+            gfMultiply(d, 9);
+
+        state[i + 1] =
+            gfMultiply(a, 9) ^
+            gfMultiply(b, 14) ^
+            gfMultiply(c, 11) ^
+            gfMultiply(d, 13);
+
+        state[i + 2] =
+            gfMultiply(a, 13) ^
+            gfMultiply(b, 9) ^
+            gfMultiply(c, 14) ^
+            gfMultiply(d, 11);
+
+        state[i + 3] =
+            gfMultiply(a, 11) ^
+            gfMultiply(b, 13) ^
+            gfMultiply(c, 9) ^
+            gfMultiply(d, 14);
+    }
+}
+
+static void aesDecryptBlock(
+    const uint8_t input[16],
+    uint8_t output[16],
+    const uint8_t expandedKey[176]
+) {
+    uint8_t state[16];
+
+    for (int i = 0; i < 16; ++i) {
+        state[i] = input[i];
+    }
+
+    aesAddRoundKey(state, expandedKey + 160);
+
+    for (int round = 9; round >= 1; --round) {
+        aesInverseShiftRows(state);
+        aesInverseSubBytes(state);
+
+        aesAddRoundKey(
+            state,
+            expandedKey + round * 16
+        );
+
+        aesInverseMixColumns(state);
+    }
+
+    aesInverseShiftRows(state);
+    aesInverseSubBytes(state);
+    aesAddRoundKey(state, expandedKey);
+
+    for (int i = 0; i < 16; ++i) {
+        output[i] = state[i];
+    }
+}
+
+// AES-CBC: o vetor IV e atualizado a cada bloco.
+static bool aesCbcDecrypt(
+    const uint8_t* input,
+    uint8_t* output,
+    size_t size,
+    const uint8_t key[16],
+    uint8_t iv[16]
+) {
+    if ((size % 16) != 0) {
+        return false;
+    }
+
+    uint8_t expandedKey[176];
+    aesExpandKey(key, expandedKey);
+
+    uint8_t encryptedBlock[16];
+    uint8_t decryptedBlock[16];
+
+    for (size_t offset = 0; offset < size; offset += 16) {
+        for (int i = 0; i < 16; ++i) {
+            encryptedBlock[i] = input[offset + i];
+        }
+
+        aesDecryptBlock(
+            encryptedBlock,
+            decryptedBlock,
+            expandedKey
+        );
+
+        for (int i = 0; i < 16; ++i) {
+            output[offset + i] =
+                decryptedBlock[i] ^ iv[i];
+        }
+
+        // CBC chaining: o IV recebe o bloco cifrado anterior.
+        for (int i = 0; i < 16; ++i) {
+            iv[i] = encryptedBlock[i];
+        }
+    }
+
+    return true;
+}
+
+// ============================================================
+// CHAVE RETAIL DO XBOX 360
+// ============================================================
+
+static const uint8_t RETAIL_SYSTEM_KEY[16] = {
+    0x20, 0xB1, 0x85, 0xA5,
+    0x9D, 0x28, 0xFD, 0xC3,
+    0x40, 0x58, 0x3F, 0xBB,
+    0x08, 0x96, 0xBF, 0x91
+};
+
+// ============================================================
+// ESTRUTURAS XEX
+// ============================================================
+
+struct BasicBlock {
+    uint32_t dataSize = 0;
+    uint32_t zeroSize = 0;
+};
+
+struct XexInfo {
+    uint32_t imageDataOffset = 0;
+    uint32_t securityOffset = 0;
+    uint32_t imageSize = 0;
+    uint32_t pageCount = 0;
+
+    uint16_t encryptionType = 0;
+    uint16_t compressionType = 0;
+
+    uint32_t fileFormatOffset = 0;
+    uint32_t fileFormatSize = 0;
+
+    std::vector<BasicBlock> blocks;
+};
+
+// ============================================================
+// LOCALIZAR FILE_FORMAT
+// ============================================================
+
+static bool findFileFormat(
+    const uint8_t* data,
+    size_t size,
+    uint32_t optionalCount,
+    XexInfo& info
+) {
+    if (optionalCount > 8192) return false;
+
+    const uint64_t tableEnd =
+        24ULL + static_cast<uint64_t>(optionalCount) * 8ULL;
+
+    if (tableEnd > size) return false;
+
+    for (uint32_t i = 0; i < optionalCount; ++i) {
+        const size_t entryOffset = 24 + i * 8;
+
+        const uint32_t key = readBE32(data + entryOffset);
+        const uint32_t headerId = key >> 8;
+        const uint32_t sizeClass = key & 0xFF;
+
+        if (headerId != 0x03 || sizeClass != 0xFF) {
+            continue;
+        }
+
+        const uint32_t offset =
+            readBE32(data + entryOffset + 4);
+
+        if (!isRangeValid(size, offset, 8)) {
+            return false;
+        }
+
+        const uint32_t infoSize = readBE32(data + offset);
+
+        if (infoSize < 8 ||
+            !isRangeValid(size, offset, infoSize)) {
+            return false;
+        }
+
+        info.fileFormatOffset = offset;
+        info.fileFormatSize = infoSize;
+
+        info.encryptionType =
+            readBE16(data + offset + 4);
+
+        info.compressionType =
+            readBE16(data + offset + 6);
+
+        if (info.compressionType == 1) {
+            const uint32_t blockBytes = infoSize - 8;
+
+            if (blockBytes % 8 != 0) {
+                return false;
+            }
+
+            const uint32_t blockCount = blockBytes / 8;
+
+            if (blockCount == 0 || blockCount > 4096) {
+                return false;
+            }
+
+            for (uint32_t b = 0; b < blockCount; ++b) {
+                const size_t blockOffset =
+                    static_cast<size_t>(offset) + 8 + b * 8;
+
+                BasicBlock block;
+
+                block.dataSize =
+                    readBE32(data + blockOffset);
+
+                block.zeroSize =
+                    readBE32(data + blockOffset + 4);
+
+                info.blocks.push_back(block);
+            }
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
+// ============================================================
+// RECONSTRUCAO DA IMAGEM BASIC
+// ============================================================
+
+static bool reconstructBasicImage(
+    const uint8_t* fileData,
+    size_t fileSize,
+    const XexInfo& info,
+    std::vector<uint8_t>& image,
+    std::string& error
+) {
+    if (info.compressionType != 1) {
+        error = "A compressao nao e BASIC.";
+        return false;
+    }
+
+    if (info.encryptionType > 1) {
+        error = "Tipo de criptografia nao suportado.";
+        return false;
+    }
+
+    if (info.imageSize == 0 ||
+        info.imageSize > 128U * 1024U * 1024U) {
+        error = "Tamanho da imagem fora do limite de seguranca.";
+        return false;
+    }
+
+    if (!isRangeValid(
+        fileSize,
+        info.securityOffset,
+        0x184
+    )) {
+        error = "Cabecalho de seguranca incompleto.";
+        return false;
+    }
+
+    const size_t security =
+        static_cast<size_t>(info.securityOffset);
+
+    // A chave AES armazenada no XEX e uma chave de sessao
+    // criptografada pela chave do sistema.
+    const uint8_t* encryptedSessionKey =
+        fileData + security + 0x150;
+
+    uint8_t sessionKey[16] = {};
+    uint8_t keyIv[16] = {};
+
+    if (!aesCbcDecrypt(
+        encryptedSessionKey,
+        sessionKey,
+        16,
+        RETAIL_SYSTEM_KEY,
+        keyIv
+    )) {
+        error = "Falha ao derivar a chave AES de sessao.";
+        return false;
+    }
+
+    uint64_t totalDataSize = 0;
+    uint64_t totalZeroSize = 0;
+    uint64_t totalOutputSize = 0;
+
+    for (const BasicBlock& block : info.blocks) {
+        const uint64_t data = block.dataSize;
+        const uint64_t zeros = block.zeroSize;
+
+        if (totalDataSize >
+            std::numeric_limits<uint64_t>::max() - data) {
+            error = "Overflow no tamanho dos dados.";
+            return false;
+        }
+
+        if (totalZeroSize >
+            std::numeric_limits<uint64_t>::max() - zeros) {
+            error = "Overflow no preenchimento.";
+            return false;
+        }
+
+        if (totalOutputSize >
+            std::numeric_limits<uint64_t>::max() - data - zeros) {
+            error = "Overflow no tamanho final.";
+            return false;
+        }
+
+        totalDataSize += data;
+        totalZeroSize += zeros;
+        totalOutputSize += data + zeros;
+    }
+
+    if (totalOutputSize != info.imageSize) {
+        error = "O tamanho calculado dos blocos nao corresponde ao tamanho da imagem.";
+        return false;
+    }
+
+    if (totalDataSize >
+        std::numeric_limits<size_t>::max()) {
+        error = "Dados armazenados excedem o limite do dispositivo.";
+        return false;
+    }
+
+    if (!isRangeValid(
+        fileSize,
+        info.imageDataOffset,
+        totalDataSize
+    )) {
+        error = "Os dados dos blocos ultrapassam o arquivo recebido.";
+        return false;
+    }
+
+    for (const BasicBlock& block : info.blocks) {
+        if (block.dataSize % 16 != 0) {
+            error = "Um bloco possui tamanho incompatível com AES-CBC.";
+            return false;
+        }
+    }
+
+    try {
+        // A imagem e inicializada com zeros.
+        // Os campos zeroSize permanecem preenchidos com zero.
+        image.assign(info.imageSize, 0);
+    }
+    catch (...) {
+        error = "Memoria insuficiente para reconstruir a imagem.";
+        return false;
+    }
+
+    uint64_t sourceOffset = info.imageDataOffset;
+    uint64_t destinationOffset = 0;
+
+    // O IV e criado uma unica vez.
+    // O encadeamento CBC continua entre todos os blocos BASIC.
+    uint8_t iv[16] = {};
+
+    for (size_t i = 0; i < info.blocks.size(); ++i) {
+        const BasicBlock& block = info.blocks[i];
+
+        if (block.dataSize != 0) {
+            if (!aesCbcDecrypt(
+                fileData + static_cast<size_t>(sourceOffset),
+                image.data() + static_cast<size_t>(destinationOffset),
+                block.dataSize,
+                sessionKey,
+                iv
+            )) {
+                error = "Falha na descriptografia do bloco BASIC.";
+                image.clear();
+                return false;
+            }
+        }
+
+        sourceOffset += block.dataSize;
+
+        // O preenchimento zero ja existe na imagem.
+        destinationOffset +=
+            static_cast<uint64_t>(block.dataSize) +
+            block.zeroSize;
+    }
+
+    if (destinationOffset != info.imageSize) {
+        error = "O tamanho final reconstruido esta incorreto.";
+        image.clear();
+        return false;
+    }
+
+    return true;
+}
+
+// ============================================================
+// VALIDACAO PE
+// ============================================================
+
+static bool validatePeImage(
+    const std::vector<uint8_t>& image,
+    std::string& details
+) {
+    if (image.size() < 0x40) {
+        details = "Imagem pequena demais para validar o cabecalho PE.";
+        return false;
+    }
+
+    if (image[0] != 'M' || image[1] != 'Z') {
+        details = "Assinatura MZ nao encontrada no inicio da imagem.";
+        return false;
+    }
+
+    const uint32_t peOffset = readLE32(image.data() + 0x3C);
+
+    if (!isRangeValid(
+        image.size(),
+        peOffset,
+        4
+    )) {
+        details = "Offset do cabecalho PE fora da imagem.";
+        return false;
+    }
+
+    const uint8_t* pe = image.data() + peOffset;
+
+    if (pe[0] != 'P' ||
+        pe[1] != 'E' ||
+        pe[2] != 0 ||
+        pe[3] != 0) {
+        details = "Assinatura PE nao encontrada no offset indicado.";
+        return false;
+    }
+
+    details =
+        "Assinaturas MZ e PE encontradas. Cabecalho PE reconhecido.";
+
+    return true;
+}
+
+// ============================================================
+// DESCRICOES
+// ============================================================
+
+static const char* describeEncryption(uint16_t type) {
+    switch (type) {
+        case 0: return "NONE - sem criptografia";
+        case 1: return "NORMAL - AES";
+        default: return "Tipo desconhecido";
+    }
+}
+
+static const char* describeCompression(uint16_t type) {
+    switch (type) {
+        case 0: return "NONE - sem compressao";
+        case 1: return "BASIC - blocos e preenchimento zero";
+        case 2: return "NORMAL - LZX";
+        case 3: return "DELTA - diferencial";
+        default: return "Tipo desconhecido";
+    }
 }
 
 static const char* describeSectionType(uint32_t type) {
@@ -98,290 +704,18 @@ static const char* describeSectionType(uint32_t type) {
     }
 }
 
-static const char* describeEncryption(uint16_t type) {
-    switch (type) {
-        case 0: return "NONE - sem criptografia";
-        case 1: return "NORMAL - criptografia AES";
-        default: return "Tipo desconhecido";
-    }
-}
-
-static const char* describeCompression(uint16_t type) {
-    switch (type) {
-        case 0: return "NONE - sem compressao";
-        case 1: return "BASIC - blocos com preenchimento de zeros";
-        case 2: return "NORMAL - compressao LZX";
-        case 3: return "DELTA - atualizacao diferencial";
-        default: return "Tipo desconhecido";
-    }
-}
-
 static const char* describeRegion(uint32_t region) {
     switch (region) {
-        case 0x000000FF: return "NTSC-U";
-        case 0x000000FE: return "NTSC-J";
-        case 0x000000FD: return "PAL";
-        default: return "Regiao nao identificada";
+        case 0xFF: return "NTSC-U";
+        case 0xFE: return "NTSC-J";
+        case 0xFD: return "PAL";
+        default: return "Nao identificada";
     }
 }
 
-// ANALISE DO CABECALHO DE FORMATO
-
-static std::string analyzeFileFormat(
-    const uint8_t* data,
-    size_t size,
-    uint32_t optionalCount,
-    uint64_t tableEnd,
-    uint32_t imageSize
-) {
-    std::ostringstream out;
-
-    out << "\n=== FORMATO DO ARQUIVO XEX2 ===\n";
-
-    if (optionalCount > 8192 || tableEnd > size) {
-        out << "Tabela opcional indisponivel para pesquisa.\n";
-        return out.str();
-    }
-
-    bool found = false;
-
-    for (uint32_t i = 0; i < optionalCount; i++) {
-
-        const size_t entryOffset = 24 + i * 8;
-
-        const uint32_t key = readBE32(data, entryOffset);
-
-        const uint32_t headerId = key >> 8;
-        const uint32_t sizeClass = key & 0xFF;
-
-        // CORRECAO:
-        // O ID E 0x03, NAO A CHAVE COMPLETA 0x000003FF.
-
-        if (headerId != 0x00000003) {
-            continue;
-        }
-
-        found = true;
-
-        out << "Cabecalho identificado: FILE_FORMAT (ID 0x03)\n";
-
-        out << "Chave completa: "
-            << hexValue(key) << "\n";
-
-        out << "Classe de tamanho: "
-            << hexValue(sizeClass) << "\n";
-
-        if (sizeClass != 0xFF) {
-            out << "Erro: classe inesperada para o formato do arquivo.\n";
-            continue;
-        }
-
-        const uint32_t offset =
-            readBE32(data, entryOffset + 4);
-
-        out << "Offset da estrutura: "
-            << hexValue(offset) << "\n";
-
-        if (!isRangeValid(size, offset, 8)) {
-            out << "Estrutura incompleta nos bytes recebidos.\n";
-            continue;
-        }
-
-        const uint32_t infoSize =
-            readBE32(data, offset);
-
-        out << "Tamanho das informacoes: "
-            << infoSize << " bytes\n";
-
-        if (infoSize < 8) {
-            out << "Erro: tamanho minimo da estrutura nao atendido.\n";
-            continue;
-        }
-
-        if (!isRangeValid(size, offset, infoSize)) {
-            out << "Estrutura nao esta totalmente disponivel.\n";
-            out << "Nao e possivel interpretar todos os campos.\n";
-            continue;
-        }
-
-        const uint16_t encryptionType =
-            readBE16(data, offset + 4);
-
-        const uint16_t compressionType =
-            readBE16(data, offset + 6);
-
-        out << "\n--- CONFIGURACAO ---\n";
-
-        out << "Tipo de criptografia: "
-            << encryptionType << "\n";
-
-        out << "Descricao: "
-            << describeEncryption(encryptionType) << "\n";
-
-        out << "Tipo de compressao: "
-            << compressionType << "\n";
-
-        out << "Descricao: "
-            << describeCompression(compressionType) << "\n";
-
-        if (encryptionType > 1) {
-            out << "Aviso: tipo de criptografia ainda nao suportado.\n";
-        }
-
-        if (compressionType == 0) {
-
-            out << "\nImagem declarada sem compressao.\n";
-        }
-        else if (compressionType == 1) {
-
-            out << "\n--- BLOCOS DE COMPRESSAO BASIC ---\n";
-
-            const uint32_t blockDataBytes = infoSize - 8;
-
-            const uint32_t blockCount =
-                blockDataBytes / 8;
-
-            const uint32_t remainingBytes =
-                blockDataBytes % 8;
-
-            out << "Quantidade de blocos: "
-                << blockCount << "\n";
-
-            out << "Bytes restantes: "
-                << remainingBytes << "\n";
-
-            if (blockCount == 0) {
-                out << "Erro: nenhum bloco encontrado.\n";
-                continue;
-            }
-
-            if (blockCount > 4096) {
-                out << "Erro: quantidade de blocos acima do limite.\n";
-                continue;
-            }
-
-            uint64_t totalDataSize = 0;
-            uint64_t totalZeroSize = 0;
-            uint64_t totalOutputSize = 0;
-
-            bool overflowDetected = false;
-
-            for (uint32_t b = 0; b < blockCount; b++) {
-
-                const uint64_t blockOffset =
-                    static_cast<uint64_t>(offset) +
-                    8ULL +
-                    static_cast<uint64_t>(b) * 8ULL;
-
-                if (!isRangeValid(size, blockOffset, 8)) {
-                    out << "Erro: bloco fora dos dados recebidos.\n";
-                    overflowDetected = true;
-                    break;
-                }
-
-                const uint32_t dataSize =
-                    readBE32(data, static_cast<size_t>(blockOffset));
-
-                const uint32_t zeroSize =
-                    readBE32(data, static_cast<size_t>(blockOffset + 4));
-
-                const uint64_t outputSize =
-                    static_cast<uint64_t>(dataSize) + zeroSize;
-
-                if (totalDataSize >
-                    std::numeric_limits<uint64_t>::max() - dataSize ||
-                    totalZeroSize >
-                    std::numeric_limits<uint64_t>::max() - zeroSize ||
-                    totalOutputSize >
-                    std::numeric_limits<uint64_t>::max() - outputSize) {
-
-                    out << "Erro: estouro numerico nos tamanhos.\n";
-                    overflowDetected = true;
-                    break;
-                }
-
-                totalDataSize += dataSize;
-                totalZeroSize += zeroSize;
-                totalOutputSize += outputSize;
-
-                out << "\nBloco " << (b + 1) << "\n";
-
-                out << "Data size: "
-                    << dataSize << " bytes ("
-                    << hexValue(dataSize) << ")\n";
-
-                out << "Zero size: "
-                    << zeroSize << " bytes ("
-                    << hexValue(zeroSize) << ")\n";
-
-                out << "Saida do bloco: "
-                    << outputSize << " bytes\n";
-            }
-
-            if (overflowDetected) {
-                out << "\nAnalise dos blocos interrompida.\n";
-                continue;
-            }
-
-            out << "\n--- RESUMO DA COMPRESSAO ---\n";
-
-            out << "Total de dados armazenados: "
-                << totalDataSize << " bytes\n";
-
-            out << "Total de preenchimento com zeros: "
-                << totalZeroSize << " bytes\n";
-
-            out << "Tamanho descomprimido calculado: "
-                << totalOutputSize << " bytes\n";
-
-            out << "Tamanho hexadecimal: "
-                << hexValue64(totalOutputSize) << "\n";
-
-            if (remainingBytes != 0) {
-                out << "Aviso: estrutura possui bytes residuais.\n";
-            }
-
-            if (imageSize != 0) {
-
-                out << "\n--- COMPARACAO COM A IMAGEM ---\n";
-
-                out << "Tamanho declarado: "
-                    << imageSize << " bytes\n";
-
-                out << "Tamanho calculado: "
-                    << totalOutputSize << " bytes\n";
-
-                if (totalOutputSize == imageSize) {
-                    out << "Resultado: tamanhos iguais.\n";
-                }
-                else {
-                    out << "Resultado: tamanhos diferentes.\n";
-                    out << "A diferenca precisa ser investigada.\n";
-                }
-            }
-        }
-        else if (compressionType == 2) {
-
-            out << "\nCompressao NORMAL (LZX) identificada.\n";
-            out << "Interpretacao dos blocos LZX ainda nao implementada.\n";
-        }
-        else if (compressionType == 3) {
-
-            out << "\nCompressao DELTA identificada.\n";
-            out << "Interpretacao diferencial ainda nao implementada.\n";
-        }
-        else {
-
-            out << "\nTipo de compressao desconhecido.\n";
-        }
-    }
-
-    if (!found) {
-        out << "Cabecalho de formato do arquivo nao encontrado.\n";
-    }
-
-    return out.str();
-}
+// ============================================================
+// ANALISE JNI
+// ============================================================
 
 extern "C"
 JNIEXPORT jstring JNICALL
@@ -391,14 +725,12 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
     jbyteArray input
 ) {
     if (input == nullptr) {
-        return env->NewStringUTF(
-            "Erro: arquivo nao recebido."
-        );
+        return env->NewStringUTF("Erro: arquivo nao recebido.");
     }
 
-    const jsize size = env->GetArrayLength(input);
+    const jsize inputSize = env->GetArrayLength(input);
 
-    if (size < 24) {
+    if (inputSize < 24) {
         return env->NewStringUTF(
             "Erro: arquivo muito pequeno para um cabecalho XEX."
         );
@@ -416,340 +748,148 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
     const uint8_t* data =
         reinterpret_cast<const uint8_t*>(bytes);
 
+    const size_t size =
+        static_cast<size_t>(inputSize);
+
     std::ostringstream report;
 
-    const uint32_t magic = readBE32(data, 0);
-
-    if (magic != 0x58455832) {
-
-        env->ReleaseByteArrayElements(
-            input,
-            bytes,
-            JNI_ABORT
-        );
+    if (readBE32(data) != 0x58455832) {
+        env->ReleaseByteArrayElements(input, bytes, JNI_ABORT);
 
         return env->NewStringUTF(
             "Formato invalido: assinatura XEX2 nao encontrada."
         );
     }
 
-    const uint32_t moduleFlags = readBE32(data, 4);
-    const uint32_t imageDataOffset = readBE32(data, 8);
-    const uint32_t reserved = readBE32(data, 12);
-    const uint32_t securityOffset = readBE32(data, 16);
-    const uint32_t optionalCount = readBE32(data, 20);
+    const uint32_t moduleFlags = readBE32(data + 4);
+    const uint32_t imageDataOffset = readBE32(data + 8);
+    const uint32_t reserved = readBE32(data + 12);
+    const uint32_t securityOffset = readBE32(data + 16);
+    const uint32_t optionalCount = readBE32(data + 20);
 
     report << "FIFA 15 - Analisador XEX2\n\n";
-
     report << "Formato: Xbox 360 XEX2\n";
     report << "Bytes recebidos: " << size << "\n\n";
 
     // CABECALHO PRINCIPAL
 
     report << "=== CABECALHO PRINCIPAL ===\n";
-
     report << "Assinatura: XEX2\n";
+    report << "Flags: " << hexValue(moduleFlags) << "\n";
+    report << "Offset PE/imagem: " << hexValue(imageDataOffset) << "\n";
+    report << "Reservado: " << hexValue(reserved) << "\n";
+    report << "Offset de seguranca: " << hexValue(securityOffset) << "\n";
+    report << "Cabecalhos opcionais: " << optionalCount << "\n";
 
-    report << "Flags: "
-           << hexValue(moduleFlags) << "\n";
+    // TABELA OPCIONAL
 
-    report << "Offset dos dados da imagem: "
-           << hexValue(imageDataOffset) << "\n";
+    const uint64_t tableEnd =
+        24ULL + static_cast<uint64_t>(optionalCount) * 8ULL;
 
-    report << "Reservado: "
-           << hexValue(reserved) << "\n";
-
-    report << "Offset de seguranca: "
-           << hexValue(securityOffset) << "\n";
-
-    report << "Quantidade de cabecalhos opcionais: "
-           << optionalCount << "\n";
-
-    // FLAGS DO MODULO
-
-    report << "\n=== FLAGS DO MODULO ===\n";
-
-    const char* flagNames[] = {
-        "Title Module",
-        "Exports To Title",
-        "System Debugger",
-        "DLL Module",
-        "Module Patch",
-        "Full Patch",
-        "Delta Patch",
-        "User Mode"
-    };
-
-    bool anyFlag = false;
-
-    for (int i = 0; i < 8; i++) {
-
-        if ((moduleFlags & (1u << i)) != 0) {
-
-            report << "- "
-                   << flagNames[i] << "\n";
-
-            anyFlag = true;
-        }
-    }
-
-    if (!anyFlag) {
-        report << "Nenhuma flag conhecida ativada.\n";
-    }
-
-    // CABECALHOS OPCIONAIS
+    const bool optionalValid =
+        optionalCount <= 8192 && tableEnd <= size;
 
     report << "\n=== CABECALHOS OPCIONAIS ===\n";
 
-    const uint64_t tableEnd =
-        24ULL +
-        static_cast<uint64_t>(optionalCount) * 8ULL;
+    if (!optionalValid) {
+        report << "Tabela incompleta ou invalida.\n";
+    } else {
+        for (uint32_t i = 0; i < optionalCount; ++i) {
+            const size_t entry = 24 + i * 8;
 
-    const bool optionalTableValid =
-        optionalCount <= 8192 &&
-        tableEnd <= static_cast<uint64_t>(size);
-
-    if (!optionalTableValid) {
-
-        report << "Tabela incompleta ou fora dos dados recebidos.\n";
-
-        report << "Entradas declaradas: "
-               << optionalCount << "\n";
-
-        report << "Bytes necessarios: "
-               << tableEnd << "\n";
-    }
-    else {
-
-        for (uint32_t i = 0; i < optionalCount; i++) {
-
-            const size_t entryOffset =
-                24 + static_cast<size_t>(i) * 8;
-
-            const uint32_t key =
-                readBE32(data, entryOffset);
-
-            const uint32_t value =
-                readBE32(data, entryOffset + 4);
+            const uint32_t key = readBE32(data + entry);
+            const uint32_t value = readBE32(data + entry + 4);
 
             const uint32_t headerId = key >> 8;
             const uint32_t sizeClass = key & 0xFF;
 
-            report << "\n--------------------------------\n";
+            report << "\nEntrada " << (i + 1) << "\n";
+            report << "Chave: " << hexValue(key) << "\n";
+            report << "ID: " << hexValue(headerId) << "\n";
+            report << "Classe: " << hexValue(sizeClass) << "\n";
+            report << "Valor/offset: " << hexValue(value) << "\n";
 
-            report << "Entrada "
-                   << (i + 1) << "\n";
-
-            report << "Chave: "
-                   << hexValue(key) << "\n";
-
-            report << "ID: "
-                   << hexValue(headerId) << "\n";
-
-            report << "Classe de tamanho: "
-                   << hexValue(sizeClass) << "\n";
-
-            report << "Valor ou offset: "
-                   << hexValue(value) << "\n";
-
-            report << "Armazenamento: "
-                   << describeOptionalHeader(sizeClass)
-                   << "\n";
-
-            if (sizeClass == 0x00 || sizeClass == 0x01) {
-
-                report << "Valor inline: "
-                       << hexValue(value) << "\n";
-
+            if (sizeClass == 0 || sizeClass == 1) {
+                report << "Valor inline: " << hexValue(value) << "\n";
                 continue;
             }
-
-            const uint64_t externalOffset = value;
 
             uint64_t structureSize = 0;
 
             if (sizeClass == 0xFF) {
-
-                if (!isRangeValid(size, externalOffset, 4)) {
-
-                    report << "Estado: cabecalho de tamanho fora dos dados recebidos.\n";
+                if (!isRangeValid(size, value, 4)) {
+                    report << "Estrutura fora do arquivo.\n";
                     continue;
                 }
 
-                structureSize = readBE32(
-                    data,
-                    static_cast<size_t>(externalOffset)
-                );
-
-                if (structureSize < 4) {
-
-                    report << "Erro: tamanho da estrutura variavel invalido.\n";
-                    continue;
-                }
-            }
-            else {
-
+                structureSize = readBE32(data + value);
+            } else {
                 structureSize =
                     static_cast<uint64_t>(sizeClass) * 4ULL;
             }
 
-            report << "Offset externo: "
-                   << hexValue(value) << "\n";
-
-            report << "Tamanho da estrutura: "
-                   << structureSize << " bytes\n";
-
-            if (!isRangeValid(
-                size,
-                externalOffset,
-                structureSize
-            )) {
-
-                report << "Estado: estrutura incompleta nos dados recebidos.\n";
-
-                if (externalOffset < static_cast<uint64_t>(size)) {
-
-                    report << "Bytes disponiveis: "
-                           << (static_cast<uint64_t>(size) - externalOffset)
-                           << "\n";
-                }
-
+            if (structureSize == 0 ||
+                !isRangeValid(size, value, structureSize)) {
+                report << "Estrutura incompleta.\n";
                 continue;
             }
 
-            const uint64_t previewLength =
-                std::min<uint64_t>(structureSize, 32ULL);
+            const size_t preview =
+                static_cast<size_t>(
+                    std::min<uint64_t>(structureSize, 32)
+                );
 
-            report << "Previa hexadecimal ("
-                   << previewLength << " bytes):\n";
-
-            report << hexPreview(
-                data + static_cast<size_t>(externalOffset),
-                static_cast<size_t>(previewLength)
-            ) << "\n";
+            report << "Tamanho: " << structureSize << " bytes\n";
+            report << "Previa: "
+                   << hexPreview(data + value, preview)
+                   << "\n";
         }
     }
 
-    // TAMANHO DA IMAGEM
+    // SEGURANCA
 
-    uint32_t imageSizeForFormat = 0;
+    XexInfo info;
 
-    if (isRangeValid(size, securityOffset, 8)) {
+    info.imageDataOffset = imageDataOffset;
+    info.securityOffset = securityOffset;
 
-        imageSizeForFormat =
-            readBE32(
-                data,
-                static_cast<size_t>(securityOffset) + 4
-            );
-    }
+    report << "\n=== ESTRUTURA DE SEGURANCA ===\n";
 
-    // ANALISE DO FORMATO
+    bool securityValid =
+        isRangeValid(size, securityOffset, 0x184);
 
-    report << analyzeFileFormat(
-        data,
-        size,
-        optionalCount,
-        tableEnd,
-        imageSizeForFormat
-    );
-
-    // DADOS DA IMAGEM
-
-    report << "\n=== DADOS DA IMAGEM ===\n";
-
-    report << "Offset declarado: "
-           << hexValue(imageDataOffset) << "\n";
-
-    if (imageDataOffset < static_cast<uint32_t>(size)) {
-
-        report << "Offset acessivel nos dados recebidos.\n";
-
-        report << "Bytes disponiveis a partir do offset: "
-               << (static_cast<uint64_t>(size) - imageDataOffset)
-               << "\n";
-
-        report << "Este offset indica o inicio dos dados da imagem no XEX.\n";
-
-        report << "Os dados podem estar criptografados ou comprimidos.\n";
-
-        report << "A assinatura PE nao sera validada diretamente neste ponto.\n";
-    }
-    else {
-
-        report << "Offset fora dos dados recebidos.\n";
-    }
-
-    // ESTRUTURA DE SEGURANCA
-
-    report << "\n=== ESTRUTURA DE SEGURANCA XEX2 ===\n";
-
-    constexpr uint64_t SECURITY_FIXED_SIZE = 0x184;
-    constexpr uint64_t PAGE_DESCRIPTOR_SIZE = 0x18;
-
-    if (!isRangeValid(
-        size,
-        securityOffset,
-        SECURITY_FIXED_SIZE
-    )) {
-
-        report << "Estrutura de seguranca incompleta nos dados recebidos.\n";
-
-        report << "Bytes necessarios: "
-               << SECURITY_FIXED_SIZE << "\n";
-    }
-    else {
-
-        const size_t sec =
-            static_cast<size_t>(securityOffset);
+    if (securityValid) {
+        const size_t sec = securityOffset;
 
         const uint32_t securityHeaderSize =
-            readBE32(data, sec);
+            readBE32(data + sec);
 
-        const uint32_t imageSize =
-            readBE32(data, sec + 0x04);
-
-        const uint32_t infoSize =
-            readBE32(data, sec + 0x108);
+        info.imageSize =
+            readBE32(data + sec + 4);
 
         const uint32_t imageFlags =
-            readBE32(data, sec + 0x10C);
+            readBE32(data + sec + 0x10C);
 
         const uint32_t loadAddress =
-            readBE32(data, sec + 0x110);
+            readBE32(data + sec + 0x110);
 
         const uint32_t importCount =
-            readBE32(data, sec + 0x128);
-
-        const uint32_t exportTable =
-            readBE32(data, sec + 0x160);
+            readBE32(data + sec + 0x128);
 
         const uint32_t region =
-            readBE32(data, sec + 0x178);
+            readBE32(data + sec + 0x178);
 
         const uint32_t allowedMedia =
-            readBE32(data, sec + 0x17C);
+            readBE32(data + sec + 0x17C);
 
-        const uint32_t pageCount =
-            readBE32(data, sec + 0x180);
+        info.pageCount =
+            readBE32(data + sec + 0x180);
 
-        report << "Estrutura fixa: "
-               << SECURITY_FIXED_SIZE << " bytes\n\n";
-
-        report << "Tamanho do cabecalho: "
+        report << "Tamanho do cabecalho de seguranca: "
                << hexValue(securityHeaderSize) << "\n";
 
         report << "Tamanho da imagem: "
-               << hexValue(imageSize) << "\n";
-
-        report << "Tamanho das informacoes: "
-               << hexValue(infoSize) << "\n";
-
-        report << "Flags da imagem: "
-               << hexValue(imageFlags) << "\n";
-
-        if (imageFlags & 0x08) {
-            report << "Flag identificada: XGD2 media only.\n";
-        }
+               << info.imageSize << " bytes\n";
 
         report << "Endereco de carregamento: "
                << hexValue(loadAddress) << "\n";
@@ -757,196 +897,229 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
         report << "Quantidade de imports: "
                << importCount << "\n";
 
-        report << "Tabela de exports: "
-               << hexValue(exportTable) << "\n";
-
         report << "Regiao: "
                << hexValue(region) << " - "
                << describeRegion(region) << "\n";
 
+        report << "Flags da imagem: "
+               << hexValue(imageFlags) << "\n";
+
         report << "Midias permitidas: "
                << hexValue(allowedMedia) << "\n";
 
-        if (allowedMedia & 0x04) {
-            report << "Midia identificada: DVD/CD.\n";
-        }
+        report << "Descritores de pagina: "
+               << info.pageCount << "\n";
 
-        report << "Quantidade de descritores de pagina: "
-               << pageCount << "\n";
+        report << "\nChave AES armazenada: "
+               << hexPreview(data + sec + 0x150, 16)
+               << "\n";
 
-        // ASSINATURA RSA
+        const uint64_t descriptorOffset =
+            static_cast<uint64_t>(securityOffset) + 0x184;
 
-        report << "\n--- ASSINATURA RSA ---\n";
+        const uint64_t descriptorSize =
+            static_cast<uint64_t>(info.pageCount) * 0x18;
 
-        report << hexPreview(
-            data + sec + 0x08,
-            16
-        ) << " ...\n";
+        if (info.pageCount > 0 &&
+            isRangeValid(size, descriptorOffset, descriptorSize)) {
 
-        // HASH DA SECAO
+            const uint32_t shown =
+                std::min<uint32_t>(info.pageCount, 16);
 
-        report << "\n--- HASH DA SECAO ---\n";
+            report << "\n--- DESCRITORES DE PAGINA ---\n";
 
-        report << hexPreview(
-            data + sec + 0x114,
-            20
-        ) << "\n";
+            for (uint32_t i = 0; i < shown; ++i) {
+                const size_t offset =
+                    static_cast<size_t>(descriptorOffset + i * 0x18);
 
-        // HASH DOS IMPORTS
+                const uint32_t value = readBE32(data + offset);
 
-        report << "\n--- HASH DOS IMPORTS ---\n";
+                const uint32_t sectionType = value & 0x0F;
+                const uint32_t pages = value >> 4;
 
-        report << hexPreview(
-            data + sec + 0x12C,
-            20
-        ) << "\n";
-
-        // MEDIA ID
-
-        report << "\n--- MEDIA ID ---\n";
-
-        report << hexPreview(
-            data + sec + 0x140,
-            16
-        ) << "\n";
-
-        // CHAVE AES
-
-        report << "\n--- CHAVE AES ---\n";
-
-        report << hexPreview(
-            data + sec + 0x150,
-            16
-        ) << "\n";
-
-        // HASH DO CABECALHO
-
-        report << "\n--- HASH DO CABECALHO ---\n";
-
-        report << hexPreview(
-            data + sec + 0x164,
-            20
-        ) << "\n";
-
-        // DESCRITORES DE PAGINA
-
-        report << "\n--- DESCRITORES DE PAGINA ---\n";
-
-        const uint64_t descriptorsOffset =
-            static_cast<uint64_t>(securityOffset) +
-            SECURITY_FIXED_SIZE;
-
-        const uint64_t descriptorsSize =
-            static_cast<uint64_t>(pageCount) *
-            PAGE_DESCRIPTOR_SIZE;
-
-        const bool descriptorsValid =
-            isRangeValid(
-                size,
-                descriptorsOffset,
-                descriptorsSize
-            );
-
-        if (pageCount == 0) {
-
-            report << "Nenhum descritor declarado.\n";
-        }
-        else if (!descriptorsValid) {
-
-            report << "Tabela de descritores incompleta nos dados recebidos.\n";
-
-            if (descriptorsOffset < static_cast<uint64_t>(size)) {
-
-                report << "Bytes disponiveis: "
-                       << (static_cast<uint64_t>(size) - descriptorsOffset)
-                       << "\n";
-            }
-
-            report << "Bytes necessarios: "
-                   << descriptorsSize << "\n";
-        }
-        else {
-
-            const uint32_t maxDescriptors =
-                std::min<uint32_t>(pageCount, 16);
-
-            for (uint32_t i = 0; i < maxDescriptors; i++) {
-
-                const size_t descriptorOffset =
-                    static_cast<size_t>(
-                        descriptorsOffset +
-                        static_cast<uint64_t>(i) *
-                        PAGE_DESCRIPTOR_SIZE
-                    );
-
-                const uint32_t descriptorValue =
-                    readBE32(data, descriptorOffset);
-
-                const uint32_t sectionType =
-                    descriptorValue & 0x0F;
-
-                const uint32_t descriptorPages =
-                    descriptorValue >> 4;
-
-                report << "\nDescritor "
-                       << (i + 1) << "\n";
-
-                report << "Valor: "
-                       << hexValue(descriptorValue) << "\n";
-
-                report << "Tipo: "
-                       << sectionType << " - "
-                       << describeSectionType(sectionType)
-                       << "\n";
-
-                report << "Quantidade de paginas: "
-                       << descriptorPages << "\n";
-
+                report << "Descritor " << (i + 1) << "\n";
+                report << "Tipo: " << sectionType << " - "
+                       << describeSectionType(sectionType) << "\n";
+                report << "Paginas: " << pages << "\n";
                 report << "Hash: "
-                       << hexPreview(
-                           data + descriptorOffset + 4,
-                           20
-                       ) << "\n";
+                       << hexPreview(data + offset + 4, 20)
+                       << "\n\n";
             }
 
-            if (pageCount > maxDescriptors) {
-
-                report << "\nExibidos apenas os primeiros "
-                       << maxDescriptors
-                       << " descritores.\n";
+            if (info.pageCount > shown) {
+                report << "Exibidos apenas os primeiros "
+                       << shown << " descritores.\n";
             }
+        } else {
+            report << "Tabela de descritores incompleta.\n";
         }
+    } else {
+        report << "Cabecalho de seguranca incompleto.\n";
     }
 
-    // RESULTADO
+    // FILE_FORMAT
 
-    report << "\n=== RESULTADO ===\n";
+    report << "\n=== FORMATO DO ARQUIVO ===\n";
 
-    report << "Cabecalho XEX2 reconhecido.\n";
+    const bool formatFound =
+        optionalValid &&
+        findFileFormat(
+            data,
+            size,
+            optionalCount,
+            info
+        );
 
-    report << "Tabela de cabecalhos opcionais: ";
+    if (formatFound) {
+        report << "FILE_FORMAT encontrado.\n";
 
-    if (optionalTableValid) {
-        report << "completa nos dados recebidos.\n";
+        report << "Offset: "
+               << hexValue(info.fileFormatOffset) << "\n";
+
+        report << "Tamanho: "
+               << info.fileFormatSize << " bytes\n";
+
+        report << "Criptografia: "
+               << info.encryptionType << " - "
+               << describeEncryption(info.encryptionType) << "\n";
+
+        report << "Compressao: "
+               << info.compressionType << " - "
+               << describeCompression(info.compressionType) << "\n";
+
+        if (info.compressionType == 1) {
+            uint64_t totalData = 0;
+            uint64_t totalZero = 0;
+            uint64_t totalOutput = 0;
+
+            report << "\n--- BLOCOS BASIC ---\n";
+
+            for (size_t i = 0; i < info.blocks.size(); ++i) {
+                const BasicBlock& block = info.blocks[i];
+
+                totalData += block.dataSize;
+                totalZero += block.zeroSize;
+                totalOutput +=
+                    static_cast<uint64_t>(block.dataSize) +
+                    block.zeroSize;
+
+                report << "\nBloco " << (i + 1) << "\n";
+                report << "Data size: " << block.dataSize << "\n";
+                report << "Zero size: " << block.zeroSize << "\n";
+            }
+
+            report << "\nTotal armazenado: "
+                   << totalData << " bytes\n";
+
+            report << "Total de zeros: "
+                   << totalZero << " bytes\n";
+
+            report << "Saida calculada: "
+                   << totalOutput << " bytes\n";
+
+            report << "Imagem declarada: "
+                   << info.imageSize << " bytes\n";
+
+            report << "Resultado: "
+                   << (totalOutput == info.imageSize
+                       ? "tamanhos iguais"
+                       : "tamanhos diferentes")
+                   << "\n";
+        }
+    } else {
+        report << "FILE_FORMAT nao encontrado ou incompleto.\n";
+    }
+
+    // RECONSTRUCAO
+
+    report << "\n=== RECONSTRUCAO DA IMAGEM ===\n";
+
+    if (!securityValid) {
+        report << "Nao executada: estrutura de seguranca invalida.\n";
+    }
+    else if (!formatFound) {
+        report << "Nao executada: FILE_FORMAT indisponivel.\n";
+    }
+    else if (info.compressionType != 1) {
+        report << "Nao executada: esta etapa suporta apenas BASIC.\n";
+    }
+    else if (info.encryptionType > 1) {
+        report << "Nao executada: criptografia nao suportada.\n";
     }
     else {
-        report << "incompleta.\n";
+        std::vector<uint8_t> reconstructed;
+        std::string error;
+
+        const bool success =
+            reconstructBasicImage(
+                data,
+                size,
+                info,
+                reconstructed,
+                error
+            );
+
+        if (!success) {
+            report << "Falha: " << error << "\n";
+        } else {
+            report << "Descriptografia AES: concluida.\n";
+            report << "Reconstrucao BASIC: concluida.\n";
+            report << "Tamanho reconstruido: "
+                   << reconstructed.size() << " bytes\n";
+
+            std::string peDetails;
+
+            const bool peValid =
+                validatePeImage(reconstructed, peDetails);
+
+            report << "\n--- VALIDACAO PE ---\n";
+            report << peDetails << "\n";
+
+            if (peValid) {
+                report << "Resultado: imagem PE reconhecida.\n";
+            } else {
+                report << "Resultado: imagem reconstruida, "
+                       << "mas PE nao validado.\n";
+            }
+
+            // A imagem reconstruida ainda permanece em memoria
+            // durante esta analise. Nenhum arquivo e gravado.
+        }
     }
 
-    report << "Identificacao do cabecalho FILE_FORMAT corrigida.\n";
+    // DADOS DA IMAGEM
 
-    report << "Tipos de descritores de pagina corrigidos.\n";
+    report << "\n=== DADOS DA IMAGEM ===\n";
 
-    report << "Analise de criptografia e compressao implementada.\n";
+    report << "Offset: "
+           << hexValue(imageDataOffset) << "\n";
 
-    report << "Descriptografia e descompressao da imagem ainda pendentes.\n";
+    if (imageDataOffset < size) {
+        report << "Bytes disponiveis: "
+               << (size - imageDataOffset) << "\n";
+    } else {
+        report << "Offset fora dos dados recebidos.\n";
+    }
+
+    report << "\n=== RESULTADO ===\n";
+    report << "Cabecalho XEX2 reconhecido.\n";
+
+    report << "Tabela opcional: "
+           << (optionalValid ? "completa" : "incompleta")
+           << "\n";
+
+    report << "Analise de metadados concluida.\n";
+
+    report << "Reconstrucao BASIC AES: implementada.\n";
+
+    report << "LZX e DELTA: ainda nao implementados.\n";
+
+    report << "XenonRecomp: ainda nao executado.\n";
 
     report << "\nAVISO:\n";
-
-    report << "A analise esta limitada aos "
-           << size << " bytes recebidos pelo aplicativo.\n";
-
-    report << "Nenhum dado fora desse intervalo foi acessado.\n";
+    report << "A imagem reconstruida ainda nao e um jogo Android.\n";
+    report << "A traducao PowerPC e o ambiente de execucao Xbox "
+           << "ainda precisam ser implementados.\n";
 
     env->ReleaseByteArrayElements(
         input,
