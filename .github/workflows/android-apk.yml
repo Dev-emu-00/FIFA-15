@@ -47,15 +47,36 @@ jobs:
           sdkmanager "ndk;27.2.12479018"
 
       - name: Compilar APK ARM64
-        run: gradle --no-daemon assembleDebug
-
-      - name: Verificar nome interno do aplicativo
         run: |
-          $ANDROID_HOME/build-tools/35.0.0/aapt dump badging app/build/outputs/apk/debug/app-debug.apk | grep "application-label"
+          gradle --no-daemon assembleDebug
+
+      - name: Verificar APK
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "ERRO: APK não encontrado!"
+            exit 1
+          fi
+
+          echo "APK encontrado!"
+
+          AAPT=$(find "$ANDROID_HOME/build-tools" \
+            -type f -name aapt | sort -V | tail -n 1)
+
+          if [ -z "$AAPT" ] || [ ! -x "$AAPT" ]; then
+            echo "ERRO: aapt não encontrado!"
+            exit 1
+          fi
+
+          echo "Ferramenta encontrada: $AAPT"
+
+          "$AAPT" dump badging "$APK"
 
       - name: Renomear APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/FIFA 15.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk \
+            "app/build/outputs/apk/debug/FIFA 15.apk"
 
       - name: Publicar APK
         uses: actions/upload-artifact@v4
