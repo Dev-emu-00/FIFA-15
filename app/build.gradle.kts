@@ -6,14 +6,15 @@ plugins {
 android {
     namespace = "com.fifa15.android"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.fifa15.android"
         minSdk = 30
         targetSdk = 35
 
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -24,6 +25,15 @@ android {
                 cppFlags += "-std=c++17"
             }
         }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
     }
 
     externalNativeBuild {
