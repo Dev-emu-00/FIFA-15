@@ -1,322 +1,214 @@
-#include "app/src/main/cpp/native-lib.cpp"
-
+#include <cstdint>
+#include <cstddef>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
-#include <cstdint>
-#include <exception>
-#include <sstream>
-#include <algorithm>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <cerrno>
+#include <cstring>
 
-static bool writeTextFile(const std::string& path, const std::string& content) {
-    std::ofstream file(path, std::ios::binary);
-    if (!file) {
-        std::cerr << "Nao foi possivel criar: " << path << "\n";
-        return false;
-    }
+// O scanner reutiliza o parser XEX/PE e as analises PowerPC do projeto.
+#include "app/src/main/cpp/native-lib.cpp"
 
-    file << content;
-    file.close();
+// Camada adicional de recuperacao heuristica, prologos/epilogos,
+// grafo de chamadas, CTR e desvios ainda nao resolvidos.
+#include "ppc_advanced_analysis.h"
 
-    if (!file) {
-        std::cerr << "Erro ao gravar: " << path << "\n";
-        return false;
-    }
-
-    return true;
+static bool ensureDirectory(const std::string& path) {
+    if (::mkdir(path.c_str(), 0755) == 0) return true;
+    return errno == EEXIST;
 }
 
-static bool writeBinaryFile(
-    const std::string& path,
-    const std::vector<uint8_t>& data
-) {
-    std::ofstream file(path, std::ios::binary);
-    if (!file) {
-        std::cerr << "Nao foi possivel criar: " << path << "\n";
-        return false;
-    }
-
+static bool writeBinaryFile(const std::string& path,
+                            const std::vector<uint8_t>& data) {
+    std::ofstream out(path, std::ios::binary);
+    if (!out) return false;
     if (!data.empty()) {
-        file.write(
-            reinterpret_cast<const char*>(data.data()),
-            static_cast<std::streamsize>(data.size())
-        );
+        out.write(reinterpret_cast<const char*>(data.data()),
+                  static_cast<std::streamsize>(data.size()));
     }
-
-    file.close();
-
-    if (!file) {
-        std::cerr << "Erro ao gravar: " << path << "\n";
-        return false;
-    }
-
-    return true;
+    return static_cast<bool>(out);
 }
 
-static std::string extractSection(
-    const std::string& report,
-    const std::string& startMarker,
-    const std::string& endMarker,
-    const std::string& title
-) {
-    const size_t start = report.find(startMarker);
-    if (start == std::string::npos) {
-        return title + "\n\nSecao nao encontrada no relatorio CFG.\n";
-    }
-
-    const size_t contentStart = start + startMarker.size();
-    size_t end = std::string::npos;
-
-    if (!endMarker.empty()) {
-        end = report.find(endMarker, contentStart);
-    }
-
-    std::string result = title + "\n\n";
-    if (end == std::string::npos) {
-        result += report.substr(contentStart);
-    } else {
-        result += report.substr(contentStart, end - contentStart);
-    }
-
-    return result;
+static bool writeTextFile(const std::string& path,
+                          const std::string& content) {
+    std::ofstream out(path, std::ios::binary);
+    if (!out) return false;
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    return static_cast<bool>(out);
 }
 
-static std::string buildIndirectCallsReport(const std::string& cfgReport) {
-    const std::string startMarker = "=== ARESTAS / REFERENCIAS CRUZADAS ===";
-    const size_t start = cfgReport.find(startMarker);
+static std::vector<uint8_t> readFile(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("Nao foi possivel abrir: " + path);
 
-    std::ostringstream out;
-    out << "FIFA 15 - TRANSFERENCIAS INDIRETAS POWERPC\n\n";
+    in.seekg(0, std::ios::end);
+    const std::streamoff length = in.tellg();
+    if (length <= 0) throw std::runtime_error("Arquivo vazio ou invalido: " + path);
+    in.seekg(0, std::ios::beg);
 
-    if (start == std::string::npos) {
-        out << "Secao de arestas nao encontrada no relatorio CFG.\n";
-        return out.str();
+    std::vector<uint8_t> bytes(static_cast<size_t>(length));
+    in.read(reinterpret_cast<char*>(bytes.data()), length);
+    if (!in) throw std::runtime_error("Falha ao ler o arquivo: " + path);
+    return bytes;
+}
+
+static uint32_t readBE32Checked(const std::vector<uint8_t>& data,
+                                size_t offset,
+                                const char* fieldName) {
+    if (offset > data.size() || data.size() - offset < 4) {
+        throw std::runtime_error(std::string("Cabecalho XEX truncado ao ler ") +
+                                 fieldName);
+    }
+    return (static_cast<uint32_t>(data[offset]) << 24) |
+           (static_cast<uint32_t>(data[offset + 1]) << 16) |
+           (static_cast<uint32_t>(data[offset + 2]) << 8) |
+            static_cast<uint32_t>(data[offset + 3]);
+}
+
+static void writeOrThrow(const std::string& name,
+                         const std::string& content) {
+    const std::string path = "output/" + name;
+    if (!writeTextFile(path, content)) {
+        throw std::runtime_error("Nao foi possivel gravar " + path);
+    }
+}
+
+static int runScanner(const std::string& xexPath) {
+    if (!ensureDirectory("output")) {
+        throw std::runtime_error("Nao foi possivel criar a pasta output/");
     }
 
-    const size_t contentStart = start + startMarker.size();
-    size_t end = cfgReport.find("=== LIMITACOES ===", contentStart);
-    if (end == std::string::npos) end = cfgReport.size();
+    const std::vector<uint8_t> xex = readFile(xexPath);
 
-    std::istringstream lines(cfgReport.substr(contentStart, end - contentStart));
-    std::string line;
-    size_t matches = 0;
-
-    while (std::getline(lines, line)) {
-        std::string lower = line;
-        std::transform(lower.begin(), lower.end(), lower.begin(),
-            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-        if (lower.find("indirect") != std::string::npos ||
-            lower.find("bctr") != std::string::npos ||
-            lower.find("bctrl") != std::string::npos ||
-            lower.find("return-via-lr") != std::string::npos ||
-            lower.find("destino dinamico") != std::string::npos) {
-            out << line << "\n";
-            ++matches;
-        }
+    // Cabecalho XEX2:
+    // +0x00 magic, +0x08 endereco/offset dos dados PE,
+    // +0x10 offset da estrutura de seguranca, +0x14 numero de headers opcionais.
+    if (xex.size() < 24) {
+        throw std::runtime_error("Arquivo pequeno demais para ser um XEX2.");
     }
 
-    if (matches == 0) {
-        out << "Nenhuma aresta identificada pelos marcadores de transferencia indireta "
-            << "foi encontrada no texto do CFG.\n";
+    const uint32_t magic = readBE32Checked(xex, 0, "magic");
+    if (magic != 0x58455832u) {
+        std::ostringstream msg;
+        msg << "Magic XEX2 invalida: 0x" << std::hex << magic;
+        throw std::runtime_error(msg.str());
     }
 
-    out << "\nTotal de linhas selecionadas: " << matches << "\n";
-    out << "Observacao: relatorio filtrado das arestas do CFG; nao representa "
-        << "resolucao de destinos indiretos por analise de registradores.\n";
+    const uint32_t imageDataOffset = readBE32Checked(xex, 8, "imageDataOffset");
+    const uint32_t securityOffset = readBE32Checked(xex, 16, "securityOffset");
+    const uint32_t optionalCount = readBE32Checked(xex, 20, "optionalCount");
 
-    return out.str();
+    if (imageDataOffset >= xex.size()) {
+        throw std::runtime_error("imageDataOffset aponta para fora do arquivo.");
+    }
+    if (securityOffset > xex.size() || xex.size() - securityOffset < 8) {
+        throw std::runtime_error("securityOffset aponta para uma estrutura invalida.");
+    }
+
+    XexInfo info{};
+    info.imageDataOffset = imageDataOffset;
+    info.securityOffset = securityOffset;
+
+    // O tamanho da imagem fica no campo Image Size da estrutura de seguranca.
+    // O parser findFileFormat completa os metadados de formato/blocos.
+    info.imageSize = readBE32Checked(xex, static_cast<size_t>(securityOffset) + 4,
+                                     "security.ImageSize");
+    info.pageCount = (info.imageSize + 0xFFFu) / 0x1000u;
+
+    if (!findFileFormat(xex.data(), xex.size(), optionalCount, info)) {
+        throw std::runtime_error(
+            "findFileFormat nao conseguiu identificar o formato dos dados XEX.");
+    }
+
+    std::vector<uint8_t> reconstructed;
+    std::string reconstructionError;
+    if (!reconstructBasicImage(xex.data(), xex.size(), info,
+                               reconstructed, reconstructionError)) {
+        throw std::runtime_error(
+            "Falha ao reconstruir a imagem PE: " + reconstructionError);
+    }
+
+    std::string peDetails;
+    if (!validatePeImage(reconstructed, peDetails)) {
+        throw std::runtime_error(
+            "A imagem reconstruida nao passou na validacao PE:\n" + peDetails);
+    }
+
+    if (!writeBinaryFile("output/default_reconstructed.exe", reconstructed)) {
+        throw std::runtime_error(
+            "Nao foi possivel gravar output/default_reconstructed.exe");
+    }
+
+    // Relatorios basicos que ja existiam no scanner.
+    const std::string scan = analyzePowerPcImage(reconstructed);
+    const std::string functions = analyzePowerPcFunctions(reconstructed);
+    const std::string controlFlow = analyzePowerPcControlFlow(reconstructed);
+
+    std::ostringstream scanReport;
+    scanReport << "FIFA 15 - ANALISE POWERPC\n\n"
+               << "Arquivo de entrada: " << xexPath << "\n"
+               << "Tamanho XEX: " << xex.size() << " bytes\n"
+               << "Tamanho PE reconstruido: " << reconstructed.size() << " bytes\n"
+               << "Image data offset: 0x" << std::hex << imageDataOffset << "\n"
+               << "Security offset: 0x" << std::hex << securityOffset << "\n\n"
+               << peDetails << "\n" << scan;
+
+    writeOrThrow("scan.txt", scanReport.str());
+    writeOrThrow("functions.txt", functions);
+    writeOrThrow("control_flow.txt", controlFlow);
+
+    // Relatorios avancados integrados ao mesmo scanner.
+    fifa15_ppc_advanced::Reports advanced;
+    std::string advancedError;
+    if (!fifa15_ppc_advanced::generate(reconstructed, advanced, advancedError)) {
+        throw std::runtime_error(
+            "A analise PowerPC avancada falhou: " + advancedError);
+    }
+
+    writeOrThrow("function_recovery.txt", advanced.recovery);
+    writeOrThrow("function_prologues.txt", advanced.prologues);
+    writeOrThrow("function_epilogues.txt", advanced.epilogues);
+    writeOrThrow("call_graph.txt", advanced.callGraph);
+    writeOrThrow("ctr_analysis.txt", advanced.ctr);
+    writeOrThrow("unresolved_branches.txt", advanced.unresolved);
+
+    std::ostringstream execution;
+    execution << "Scanner concluido.\n"
+              << "XEX: " << xexPath << "\n"
+              << "Bytes XEX: " << xex.size() << "\n"
+              << "Bytes PE reconstruido: " << reconstructed.size() << "\n"
+              << "Relatorios gerados: 9\n"
+              << " - scan.txt\n"
+              << " - functions.txt\n"
+              << " - control_flow.txt\n"
+              << " - function_recovery.txt\n"
+              << " - function_prologues.txt\n"
+              << " - function_epilogues.txt\n"
+              << " - call_graph.txt\n"
+              << " - ctr_analysis.txt\n"
+              << " - unresolved_branches.txt\n";
+    writeOrThrow("execution.log", execution.str());
+
+    std::cout << execution.str();
+    return 0;
 }
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 2) {
-            std::cerr << "Uso: scanner <arquivo.xex>\n";
-            return 1;
-        }
-
-        const std::string inputPath = argv[1];
-
-        std::ifstream file(inputPath, std::ios::binary);
-        if (!file) {
-            std::cerr << "Erro ao abrir XEX: " << inputPath << "\n";
+        if (argc < 2 || argc > 2) {
+            std::cerr << "Uso: " << argv[0] << " <caminho-para-default.xex>\n";
             return 2;
         }
-
-        std::vector<uint8_t> xex(
-            (std::istreambuf_iterator<char>(file)),
-            std::istreambuf_iterator<char>()
-        );
-        file.close();
-
-        std::cout << "========================================\n";
-        std::cout << " FIFA 15 - XEX2 / POWERPC SCANNER\n";
-        std::cout << "========================================\n";
-        std::cout << "Arquivo XEX: " << inputPath << "\n";
-        std::cout << "Tamanho: " << xex.size() << " bytes\n";
-
-        if (xex.size() < 24 ||
-            readBE32(xex.data()) != 0x58455832) {
-            std::cerr << "Arquivo XEX2 invalido.\n";
-            return 3;
-        }
-
-        const uint32_t imageDataOffset = readBE32(xex.data() + 8);
-        const uint32_t securityOffset = readBE32(xex.data() + 16);
-        const uint32_t optionalCount = readBE32(xex.data() + 20);
-
-        if (optionalCount > 8192) {
-            std::cerr << "Quantidade de cabecalhos opcionais invalida.\n";
-            return 4;
-        }
-
-        if (!isRangeValid(xex.size(), securityOffset, 0x184)) {
-            std::cerr << "Cabecalho de seguranca incompleto ou fora do arquivo.\n";
-            return 5;
-        }
-
-        XexInfo info;
-        info.imageDataOffset = imageDataOffset;
-        info.securityOffset = securityOffset;
-
-        info.imageSize = readBE32(xex.data() + securityOffset + 4);
-        info.pageCount = readBE32(xex.data() + securityOffset + 0x180);
-
-        if (!findFileFormat(
-                xex.data(),
-                xex.size(),
-                optionalCount,
-                info)) {
-            std::cerr << "FILE_FORMAT nao encontrado ou invalido.\n";
-            return 6;
-        }
-
-        std::cout << "Tipo de compressao: "
-                  << info.compressionType << "\n";
-        std::cout << "Tipo de criptografia: "
-                  << info.encryptionType << "\n";
-        std::cout << "Tamanho PE esperado: "
-                  << info.imageSize << " bytes\n";
-        std::cout << "Paginas: " << info.pageCount << "\n";
-
-        std::vector<uint8_t> reconstructed;
-        std::string error;
-
-        std::cout << "\nReconstruindo imagem XEX2...\n";
-
-        if (!reconstructBasicImage(
-                xex.data(),
-                xex.size(),
-                info,
-                reconstructed,
-                error)) {
-            std::cerr << "Falha na reconstrucao: " << error << "\n";
-            return 7;
-        }
-
-        std::cout << "Imagem reconstruida: "
-                  << reconstructed.size() << " bytes\n";
-
-        std::string peDetails;
-        if (!validatePeImage(reconstructed, peDetails)) {
-            std::cerr << "PE nao validado:\n"
-                      << peDetails << "\n";
-            return 8;
-        }
-
-        if (!writeBinaryFile(
-                "output/default_reconstructed.exe",
-                reconstructed)) {
-            return 9;
-        }
-
-        std::cout << "\nExecutando scanner PowerPC...\n";
-
-        const std::string scanReport =
-            analyzePowerPcImage(reconstructed);
-
-        if (!writeTextFile(
-                "output/scan.txt",
-                peDetails + "\n" + scanReport)) {
-            return 10;
-        }
-
-        std::cout << "Executando analise heuristica de funcoes...\n";
-
-        const std::string functionReport =
-            analyzePowerPcFunctions(reconstructed);
-
-        if (!writeTextFile(
-                "output/functions.txt",
-                peDetails + "\n" + functionReport)) {
-            return 11;
-        }
-
-        std::cout << "Construindo relatorio de fluxo de controle...\n";
-
-        const std::string controlFlowReport =
-            analyzePowerPcControlFlow(reconstructed);
-
-        if (!writeTextFile(
-                "output/control_flow.txt",
-                peDetails + "\n" + controlFlowReport)) {
-            return 12;
-        }
-
-        const std::string basicBlocksReport = extractSection(
-            controlFlowReport,
-            "=== BLOCOS BASICOS ===",
-            "=== ARESTAS / REFERENCIAS CRUZADAS ===",
-            "FIFA 15 - BLOCOS BASICOS POWERPC"
-        );
-
-        if (!writeTextFile("output/basic_blocks.txt",
-                           peDetails + "\n" + basicBlocksReport)) {
-            return 13;
-        }
-
-        const std::string crossReferencesReport = extractSection(
-            controlFlowReport,
-            "=== ARESTAS / REFERENCIAS CRUZADAS ===",
-            "=== LIMITACOES ===",
-            "FIFA 15 - REFERENCIAS CRUZADAS POWERPC"
-        );
-
-        if (!writeTextFile("output/cross_references.txt",
-                           peDetails + "\n" + crossReferencesReport)) {
-            return 14;
-        }
-
-        const std::string indirectCallsReport =
-            buildIndirectCallsReport(controlFlowReport);
-
-        if (!writeTextFile("output/indirect_calls.txt",
-                           peDetails + "\n" + indirectCallsReport)) {
-            return 15;
-        }
-
-        std::cout << "\nAnalise concluida.\n";
-        std::cout << "Relatorios gerados:\n";
-        std::cout << " - output/scan.txt\n";
-        std::cout << " - output/functions.txt\n";
-        std::cout << " - output/control_flow.txt\n";
-        std::cout << " - output/basic_blocks.txt\n";
-        std::cout << " - output/cross_references.txt\n";
-        std::cout << " - output/indirect_calls.txt\n";
-        std::cout << " - output/default_reconstructed.exe\n";
-        std::cout << "\nATENCAO: as analises de funcoes, blocos e fluxo de controle\n";
-        std::cout << "sao estaticas/heuristicas e ainda nao representam traducao PowerPC.\n";
-
-        return 0;
-    }
-    catch (const std::exception& e) {
-        std::cerr << "Erro inesperado: " << e.what() << "\n";
-        return 20;
-    }
-    catch (...) {
-        std::cerr << "Erro desconhecido.\n";
-        return 21;
+        return runScanner(argv[1]);
+    } catch (const std::exception& e) {
+        std::cerr << "ERRO: " << e.what() << "\n";
+        return 1;
     }
 }
