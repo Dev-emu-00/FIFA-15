@@ -579,6 +579,7 @@ static bool reconstructBasicImage(
     uint64_t sourceOffset = info.imageDataOffset;
     uint64_t destinationOffset = 0;
 
+    // O IV permanece continuo entre os blocos BASIC.
     uint8_t iv[16] = {};
 
     for (const BasicBlock& block : info.blocks) {
@@ -691,8 +692,6 @@ static bool validatePeImage(
         return false;
     }
 
-    // 1. Assinatura MZ
-
     if (image[0] != 'M' || image[1] != 'Z') {
         details = "Assinatura MZ nao encontrada.";
         return false;
@@ -716,24 +715,13 @@ static bool validatePeImage(
         return false;
     }
 
-    // 2. Cabecalho COFF
-
     const uint8_t* coff = pe + 4;
 
-    const uint16_t machine =
-        readLE16(coff);
-
-    const uint16_t sectionCount =
-        readLE16(coff + 2);
-
-    const uint32_t timestamp =
-        readLE32(coff + 4);
-
-    const uint16_t optionalHeaderSize =
-        readLE16(coff + 16);
-
-    const uint16_t characteristics =
-        readLE16(coff + 18);
+    const uint16_t machine = readLE16(coff);
+    const uint16_t sectionCount = readLE16(coff + 2);
+    const uint32_t timestamp = readLE32(coff + 4);
+    const uint16_t optionalHeaderSize = readLE16(coff + 16);
+    const uint16_t characteristics = readLE16(coff + 18);
 
     if (sectionCount == 0 || sectionCount > 96) {
         details = "Quantidade de secoes PE invalida.";
@@ -742,30 +730,16 @@ static bool validatePeImage(
 
     report << "Assinaturas DOS e PE: validas\n";
     report << "\n--- CABECALHO COFF ---\n";
-
-    report << "Machine: "
-           << hexValue(machine) << "\n";
-
-    report << "Arquitetura: "
-           << machineName(machine) << "\n";
-
-    report << "Quantidade de secoes: "
-           << sectionCount << "\n";
-
-    report << "Timestamp: "
-           << hexValue(timestamp) << "\n";
-
-    report << "Optional Header: "
-           << optionalHeaderSize << " bytes\n";
-
-    report << "Characteristics: "
-           << hexValue(characteristics) << "\n";
+    report << "Machine: " << hexValue(machine) << "\n";
+    report << "Arquitetura: " << machineName(machine) << "\n";
+    report << "Quantidade de secoes: " << sectionCount << "\n";
+    report << "Timestamp: " << hexValue(timestamp) << "\n";
+    report << "Optional Header: " << optionalHeaderSize << " bytes\n";
+    report << "Characteristics: " << hexValue(characteristics) << "\n";
 
     if (!isPowerPcMachine(machine)) {
         report << "AVISO: arquitetura diferente de PowerPC.\n";
     }
-
-    // 3. Optional Header
 
     const uint64_t optionalOffset =
         static_cast<uint64_t>(peOffset) + 24;
@@ -787,8 +761,7 @@ static bool validatePeImage(
     const uint8_t* optional =
         image.data() + optionalOffset;
 
-    const uint16_t optionalMagic =
-        readLE16(optional);
+    const uint16_t optionalMagic = readLE16(optional);
 
     uint32_t entryPoint = 0;
     uint64_t imageBase = 0;
@@ -823,36 +796,18 @@ static bool validatePeImage(
         return false;
     }
 
-    const uint32_t sectionAlignment =
-        readLE32(optional + 32);
-
-    const uint32_t fileAlignment =
-        readLE32(optional + 36);
-
-    const uint32_t sizeOfImage =
-        readLE32(optional + 56);
-
-    const uint32_t sizeOfHeaders =
-        readLE32(optional + 60);
+    const uint32_t sectionAlignment = readLE32(optional + 32);
+    const uint32_t fileAlignment = readLE32(optional + 36);
+    const uint32_t sizeOfImage = readLE32(optional + 56);
+    const uint32_t sizeOfHeaders = readLE32(optional + 60);
 
     report << "Image Base: "
-           << hexValue(static_cast<uint32_t>(imageBase))
-           << "\n";
-
-    report << "Entry Point: "
-           << hexValue(entryPoint) << "\n";
-
-    report << "Section Alignment: "
-           << sectionAlignment << "\n";
-
-    report << "File Alignment: "
-           << fileAlignment << "\n";
-
-    report << "Size Of Image: "
-           << sizeOfImage << "\n";
-
-    report << "Size Of Headers: "
-           << sizeOfHeaders << "\n";
+           << hexValue(static_cast<uint32_t>(imageBase)) << "\n";
+    report << "Entry Point: " << hexValue(entryPoint) << "\n";
+    report << "Section Alignment: " << sectionAlignment << "\n";
+    report << "File Alignment: " << fileAlignment << "\n";
+    report << "Size Of Image: " << sizeOfImage << "\n";
+    report << "Size Of Headers: " << sizeOfHeaders << "\n";
 
     if (sectionAlignment == 0 || fileAlignment == 0) {
         details = "Alinhamento PE invalido.";
@@ -873,8 +828,6 @@ static bool validatePeImage(
         report << "AVISO: Size Of Image maior que o tamanho "
                << "do arquivo reconstruido.\n";
     }
-
-    // 4. Tabela de secoes
 
     const uint64_t sectionTableOffset =
         optionalOffset + optionalHeaderSize;
@@ -897,16 +850,13 @@ static bool validatePeImage(
 
     bool textFound = false;
     bool executableSectionFound = false;
-
     uint64_t totalRawSize = 0;
 
     for (uint16_t i = 0; i < sectionCount; ++i) {
         const uint64_t offset =
-            sectionTableOffset +
-            static_cast<uint64_t>(i) * 40;
+            sectionTableOffset + static_cast<uint64_t>(i) * 40;
 
-        const uint8_t* section =
-            image.data() + offset;
+        const uint8_t* section = image.data() + offset;
 
         PeSection item;
 
@@ -918,22 +868,12 @@ static bool validatePeImage(
         item.characteristics = readLE32(section + 36);
 
         report << "\nSecao " << (i + 1) << "\n";
-
-        report << "Nome: "
-               << item.name << "\n";
-
-        report << "Virtual Size: "
-               << item.virtualSize << "\n";
-
+        report << "Nome: " << item.name << "\n";
+        report << "Virtual Size: " << item.virtualSize << "\n";
         report << "Virtual Address: "
                << hexValue(item.virtualAddress) << "\n";
-
-        report << "Raw Size: "
-               << item.rawSize << "\n";
-
-        report << "Raw Offset: "
-               << hexValue(item.rawOffset) << "\n";
-
+        report << "Raw Size: " << item.rawSize << "\n";
+        report << "Raw Offset: " << hexValue(item.rawOffset) << "\n";
         report << "Characteristics: "
                << hexValue(item.characteristics) << "\n";
 
@@ -959,7 +899,6 @@ static bool validatePeImage(
                 details =
                     "A secao " + item.name +
                     " ultrapassa os limites do arquivo.";
-
                 return false;
             }
 
@@ -967,10 +906,7 @@ static bool validatePeImage(
         }
 
         const uint64_t virtualExtent =
-            std::max(
-                item.virtualSize,
-                item.rawSize
-            );
+            std::max(item.virtualSize, item.rawSize);
 
         if (virtualExtent != 0) {
             const uint64_t virtualEnd =
@@ -981,7 +917,6 @@ static bool validatePeImage(
                 details =
                     "A secao " + item.name +
                     " ultrapassa Size Of Image.";
-
                 return false;
             }
         }
@@ -989,27 +924,18 @@ static bool validatePeImage(
         sections.push_back(item);
     }
 
-    // 5. Entry Point
-
     bool entryPointValid = false;
 
     for (const PeSection& section : sections) {
         const uint64_t extent =
-            std::max(
-                section.virtualSize,
-                section.rawSize
-            );
+            std::max(section.virtualSize, section.rawSize);
 
-        const uint64_t start =
-            section.virtualAddress;
-
-        const uint64_t end =
-            start + extent;
+        const uint64_t start = section.virtualAddress;
+        const uint64_t end = start + extent;
 
         if (entryPoint >= start &&
             entryPoint < end &&
             (section.characteristics & 0x20000000) != 0) {
-
             entryPointValid = true;
             break;
         }
@@ -1028,24 +954,14 @@ static bool validatePeImage(
                << "executavel.\n";
     }
 
-    // 6. Resultado
-
     report << "\n--- RESUMO PE ---\n";
-
-    report << "Total de secoes: "
-           << sections.size() << "\n";
-
-    report << "Total Raw Size: "
-           << totalRawSize << " bytes\n";
-
+    report << "Total de secoes: " << sections.size() << "\n";
+    report << "Total Raw Size: " << totalRawSize << " bytes\n";
     report << "Secao .text: "
-           << (textFound ? "encontrada" : "nao encontrada")
-           << "\n";
-
+           << (textFound ? "encontrada" : "nao encontrada") << "\n";
     report << "Secao executavel: "
            << (executableSectionFound ? "encontrada" : "nao encontrada")
            << "\n";
-
     report << "Arquitetura PowerPC: "
            << (isPowerPcMachine(machine) ? "reconhecida" : "nao confirmada")
            << "\n";
@@ -1053,14 +969,12 @@ static bool validatePeImage(
     if (!executableSectionFound) {
         details = report.str() +
             "\nErro: nenhuma secao executavel encontrada.";
-
         return false;
     }
 
     if (!isPowerPcMachine(machine)) {
         details = report.str() +
             "\nErro: arquitetura nao identificada como PowerPC.";
-
         return false;
     }
 
@@ -1069,6 +983,389 @@ static bool validatePeImage(
         report.str();
 
     return true;
+}
+
+// ============================================================
+// ANALISE DE INSTRUCOES POWERPC
+// ============================================================
+
+struct PpcHit {
+    uint32_t rva = 0;
+    uint32_t instruction = 0;
+    uint32_t sectionIndex = 0;
+    std::string type;
+};
+
+static uint32_t readPpcInstruction(
+    const uint8_t* data
+) {
+    return readBE32(data);
+}
+
+static uint32_t getPpcSpr(uint32_t instruction) {
+    return ((instruction >> 16) & 0x1F) |
+           ((instruction >> 6) & 0x3E0);
+}
+
+static bool isPpcMtctr(uint32_t instruction) {
+    const uint32_t primaryOpcode = instruction >> 26;
+    const uint32_t extendedOpcode = (instruction >> 1) & 0x3FF;
+    const uint32_t spr = getPpcSpr(instruction);
+
+    return primaryOpcode == 31 &&
+           extendedOpcode == 467 &&
+           spr == 9;
+}
+
+static bool isPpcBctr(uint32_t instruction) {
+    const uint32_t primaryOpcode = instruction >> 26;
+    const uint32_t extendedOpcode = (instruction >> 1) & 0x3FF;
+    const uint32_t link = instruction & 1;
+
+    return primaryOpcode == 19 &&
+           extendedOpcode == 528 &&
+           link == 0;
+}
+
+static bool isPpcBctrl(uint32_t instruction) {
+    const uint32_t primaryOpcode = instruction >> 26;
+    const uint32_t extendedOpcode = (instruction >> 1) & 0x3FF;
+    const uint32_t link = instruction & 1;
+
+    return primaryOpcode == 19 &&
+           extendedOpcode == 528 &&
+           link == 1;
+}
+
+static std::string analyzePowerPcImage(
+    const std::vector<uint8_t>& image
+) {
+    std::ostringstream report;
+
+    report << "FIFA 15 - ANALISE ESTATICA POWERPC\n\n";
+
+    if (image.size() < 0x40) {
+        return "Erro: imagem PE pequena demais.";
+    }
+
+    if (image[0] != 'M' || image[1] != 'Z') {
+        return "Erro: assinatura MZ nao encontrada.";
+    }
+
+    const uint32_t peOffset =
+        readLE32(image.data() + 0x3C);
+
+    if (!isRangeValid(image.size(), peOffset, 24)) {
+        return "Erro: cabecalho PE/COFF invalido.";
+    }
+
+    const uint8_t* pe = image.data() + peOffset;
+
+    if (pe[0] != 'P' || pe[1] != 'E' ||
+        pe[2] != 0 || pe[3] != 0) {
+        return "Erro: assinatura PE invalida.";
+    }
+
+    const uint8_t* coff = pe + 4;
+
+    const uint16_t machine = readLE16(coff);
+    const uint16_t sectionCount = readLE16(coff + 2);
+    const uint16_t optionalHeaderSize = readLE16(coff + 16);
+
+    if (!isPowerPcMachine(machine)) {
+        return "Erro: a imagem nao e identificada como PowerPC.";
+    }
+
+    if (sectionCount == 0 || sectionCount > 96) {
+        return "Erro: quantidade de secoes invalida.";
+    }
+
+    const uint64_t optionalOffset =
+        static_cast<uint64_t>(peOffset) + 24;
+
+    if (!isRangeValid(
+        image.size(),
+        optionalOffset,
+        optionalHeaderSize
+    )) {
+        return "Erro: Optional Header incompleto.";
+    }
+
+    if (optionalHeaderSize < 64) {
+        return "Erro: Optional Header pequeno demais.";
+    }
+
+    const uint8_t* optional =
+        image.data() + optionalOffset;
+
+    const uint16_t optionalMagic = readLE16(optional);
+
+    if (optionalMagic != 0x010B &&
+        optionalMagic != 0x020B) {
+        return "Erro: formato PE nao reconhecido.";
+    }
+
+    const uint32_t entryPoint = readLE32(optional + 16);
+
+    uint32_t imageBase = 0;
+
+    if (optionalMagic == 0x010B) {
+        if (optionalHeaderSize < 96) {
+            return "Erro: cabecalho PE32 incompleto.";
+        }
+
+        imageBase = readLE32(optional + 28);
+    } else {
+        if (optionalHeaderSize < 112) {
+            return "Erro: cabecalho PE32+ incompleto.";
+        }
+
+        imageBase = readLE32(optional + 24);
+    }
+
+    const uint64_t sectionTableOffset =
+        optionalOffset + optionalHeaderSize;
+
+    const uint64_t sectionTableSize =
+        static_cast<uint64_t>(sectionCount) * 40;
+
+    if (!isRangeValid(
+        image.size(),
+        sectionTableOffset,
+        sectionTableSize
+    )) {
+        return "Erro: tabela de secoes fora dos limites.";
+    }
+
+    report << "Arquitetura: " << machineName(machine) << "\n";
+    report << "Machine: " << hexValue(machine) << "\n";
+    report << "Image Base: " << hexValue(imageBase) << "\n";
+    report << "Entry Point RVA: " << hexValue(entryPoint) << "\n";
+    report << "Quantidade de secoes: " << sectionCount << "\n";
+
+    uint64_t totalExecutableBytes = 0;
+    uint64_t totalInstructions = 0;
+
+    uint64_t mtctrCount = 0;
+    uint64_t bctrCount = 0;
+    uint64_t bctrlCount = 0;
+
+    std::vector<PpcHit> hits;
+    hits.reserve(5000);
+
+    report << "\n=== SECOES EXECUTAVEIS ===\n";
+
+    for (uint16_t i = 0; i < sectionCount; ++i) {
+        const uint64_t sectionOffset =
+            sectionTableOffset +
+            static_cast<uint64_t>(i) * 40;
+
+        const uint8_t* section =
+            image.data() + sectionOffset;
+
+        const std::string name = sectionName(section);
+
+        const uint32_t virtualSize = readLE32(section + 8);
+        const uint32_t virtualAddress = readLE32(section + 12);
+        const uint32_t rawSize = readLE32(section + 16);
+        const uint32_t rawOffset = readLE32(section + 20);
+        const uint32_t characteristics = readLE32(section + 36);
+
+        const bool executable =
+            (characteristics & 0x20000000) != 0;
+
+        if (!executable || rawSize == 0) {
+            continue;
+        }
+
+        if (!isRangeValid(image.size(), rawOffset, rawSize)) {
+            report << "\nSecao " << name
+                   << ": dados fora dos limites. Ignorada.\n";
+            continue;
+        }
+
+        report << "\nSecao: " << name << "\n";
+        report << "RVA: " << hexValue(virtualAddress) << "\n";
+        report << "Raw Offset: " << hexValue(rawOffset) << "\n";
+        report << "Raw Size: " << rawSize << " bytes\n";
+        report << "Virtual Size: " << virtualSize << " bytes\n";
+
+        totalExecutableBytes += rawSize;
+
+        const uint32_t instructionCount = rawSize / 4;
+        const uint32_t remainingBytes = rawSize % 4;
+
+        totalInstructions += instructionCount;
+
+        const uint8_t* code =
+            image.data() + rawOffset;
+
+        for (uint32_t instructionIndex = 0;
+             instructionIndex < instructionCount;
+             ++instructionIndex) {
+
+            const uint64_t byteOffset =
+                static_cast<uint64_t>(instructionIndex) * 4;
+
+            const uint32_t instruction =
+                readPpcInstruction(code + byteOffset);
+
+            const uint64_t rva64 =
+                static_cast<uint64_t>(virtualAddress) +
+                byteOffset;
+
+            if (rva64 > std::numeric_limits<uint32_t>::max()) {
+                continue;
+            }
+
+            const uint32_t rva =
+                static_cast<uint32_t>(rva64);
+
+            std::string type;
+
+            if (isPpcMtctr(instruction)) {
+                ++mtctrCount;
+                type = "MTCTR";
+            }
+            else if (isPpcBctr(instruction)) {
+                ++bctrCount;
+                type = "BCTR";
+            }
+            else if (isPpcBctrl(instruction)) {
+                ++bctrlCount;
+                type = "BCTRL";
+            }
+
+            if (!type.empty() && hits.size() < 5000) {
+                PpcHit hit;
+
+                hit.rva = rva;
+                hit.instruction = instruction;
+                hit.sectionIndex = i;
+                hit.type = type;
+
+                hits.push_back(hit);
+            }
+        }
+
+        if (remainingBytes != 0) {
+            report << "Bytes finais nao alinhados: "
+                   << remainingBytes << "\n";
+        }
+    }
+
+    report << "\n=== RESULTADO DA VARREDURA ===\n";
+
+    report << "Bytes executaveis examinados: "
+           << totalExecutableBytes << "\n";
+
+    report << "Instrucoes de 32 bits examinadas: "
+           << totalInstructions << "\n";
+
+    report << "Instrucoes mtctr encontradas: "
+           << mtctrCount << "\n";
+
+    report << "Instrucoes bctr encontradas: "
+           << bctrCount << "\n";
+
+    report << "Instrucoes bctrl encontradas: "
+           << bctrlCount << "\n";
+
+    report << "Ocorrencias armazenadas para relatorio: "
+           << hits.size() << "\n";
+
+    report << "\n=== OCORRENCIAS ENCONTRADAS ===\n";
+
+    if (hits.empty()) {
+        report << "Nenhuma instrucao mtctr, bctr ou bctrl encontrada.\n";
+    } else {
+        for (const PpcHit& hit : hits) {
+            const uint64_t virtualAddress =
+                static_cast<uint64_t>(imageBase) + hit.rva;
+
+            report << "\nTipo: " << hit.type << "\n";
+            report << "RVA: " << hexValue(hit.rva) << "\n";
+
+            report << "Endereco virtual: 0x"
+                   << std::uppercase << std::hex
+                   << virtualAddress << std::dec << "\n";
+
+            report << "Instrucao: "
+                   << hexValue(hit.instruction) << "\n";
+        }
+    }
+
+    report << "\n=== POSSIVEIS PARES DE DESVIO ===\n";
+
+    uint32_t pairCount = 0;
+
+    for (size_t i = 0; i < hits.size(); ++i) {
+        if (hits[i].type != "MTCTR") {
+            continue;
+        }
+
+        for (size_t j = 0; j < hits.size(); ++j) {
+            if (hits[j].type != "BCTR" &&
+                hits[j].type != "BCTRL") {
+                continue;
+            }
+
+            if (hits[i].sectionIndex != hits[j].sectionIndex) {
+                continue;
+            }
+
+            if (hits[j].rva <= hits[i].rva) {
+                continue;
+            }
+
+            const uint32_t distance =
+                hits[j].rva - hits[i].rva;
+
+            if (distance > 32) {
+                continue;
+            }
+
+            ++pairCount;
+
+            report << "\nPossivel par " << pairCount << "\n";
+
+            report << "MTCTR em: "
+                   << hexValue(hits[i].rva) << "\n";
+
+            report << hits[j].type << " em: "
+                   << hexValue(hits[j].rva) << "\n";
+
+            report << "Distancia: "
+                   << distance << " bytes\n";
+        }
+    }
+
+    if (pairCount == 0) {
+        report << "Nenhum par proximo encontrado.\n";
+    }
+
+    report << "\nTotal de possiveis pares: "
+           << pairCount << "\n";
+
+    report << "\n=== LIMITACOES DA ANALISE ===\n";
+
+    report << "A varredura identifica instrucoes PowerPC em secoes "
+           << "executaveis.\n";
+
+    report << "Os pares mtctr + bctr/bctrl sao apenas candidatos "
+           << "heuristicos.\n";
+
+    report << "Nao existe ainda analise completa de fluxo de controle.\n";
+    report << "Nao existe ainda recuperacao completa de jump tables.\n";
+    report << "Nao existe ainda identificacao completa de funcoes.\n";
+    report << "Nenhum codigo PowerPC foi traduzido para C++ nesta etapa.\n";
+
+    report << "\n=== PROXIMA ETAPA ===\n";
+
+    report << "Preparar a integracao do XenonRecomp para traduzir "
+           << "o codigo PowerPC do FIFA 15.\n";
+
+    return report.str();
 }
 
 // ============================================================
@@ -1112,7 +1409,7 @@ static const char* describeRegion(uint32_t region) {
 }
 
 // ============================================================
-// ANALISE JNI
+// ANALISE JNI DO CABECALHO XEX2
 // ============================================================
 
 extern "C"
@@ -1489,6 +1786,7 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
     report << "Analise de metadados concluida.\n";
     report << "Reconstrucao BASIC AES: implementada.\n";
     report << "Validacao estrutural PE: implementada.\n";
+    report << "Analise estatica PowerPC: disponivel em funcao JNI separada.\n";
     report << "LZX e DELTA: ainda nao implementados.\n";
     report << "XenonRecomp: ainda nao executado.\n";
 
@@ -1509,6 +1807,70 @@ Java_com_fifa15_android_MainActivity_analyzeHeader(
 }
 
 // ============================================================
+// ANALISE POWERPC VIA JNI
+// ============================================================
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_fifa15_android_MainActivity_analyzePowerPcImage(
+    JNIEnv* env,
+    jobject,
+    jbyteArray input
+) {
+    if (input == nullptr) {
+        return env->NewStringUTF(
+            "Erro: imagem PE nao recebida."
+        );
+    }
+
+    const jsize inputSize =
+        env->GetArrayLength(input);
+
+    if (inputSize <= 0 ||
+        inputSize > 128 * 1024 * 1024) {
+        return env->NewStringUTF(
+            "Erro: tamanho da imagem invalido."
+        );
+    }
+
+    jbyte* bytes =
+        env->GetByteArrayElements(input, nullptr);
+
+    if (bytes == nullptr) {
+        return env->NewStringUTF(
+            "Erro: memoria JNI indisponivel."
+        );
+    }
+
+    std::string result;
+
+    try {
+        std::vector<uint8_t> image(
+            reinterpret_cast<uint8_t*>(bytes),
+            reinterpret_cast<uint8_t*>(bytes) + inputSize
+        );
+
+        result = analyzePowerPcImage(image);
+    }
+    catch (const std::exception& e) {
+        result =
+            std::string("Erro na analise PowerPC: ") + e.what();
+    }
+    catch (...) {
+        result =
+            "Erro inesperado durante a analise PowerPC.";
+    }
+
+    env->ReleaseByteArrayElements(
+        input,
+        bytes,
+        JNI_ABORT
+    );
+
+    return env->NewStringUTF(result.c_str());
+}
+
+// ============================================================
 // RECONSTRUIR E DEVOLVER A IMAGEM PE
 // ============================================================
 
@@ -1523,7 +1885,8 @@ Java_com_fifa15_android_MainActivity_reconstructImage(
         return nullptr;
     }
 
-    const jsize inputSize = env->GetArrayLength(input);
+    const jsize inputSize =
+        env->GetArrayLength(input);
 
     if (inputSize < 24) {
         return nullptr;
@@ -1546,7 +1909,9 @@ Java_com_fifa15_android_MainActivity_reconstructImage(
             static_cast<size_t>(inputSize);
 
         if (readBE32(data) != 0x58455832) {
-            throw std::runtime_error("Assinatura XEX2 invalida.");
+            throw std::runtime_error(
+                "Assinatura XEX2 invalida."
+            );
         }
 
         const uint32_t imageDataOffset =
@@ -1624,13 +1989,16 @@ Java_com_fifa15_android_MainActivity_reconstructImage(
 
         if (!validatePeImage(reconstructed, peDetails)) {
             throw std::runtime_error(
-                std::string("Imagem reconstruida, mas PE nao validado: ") +
-                peDetails
+                std::string(
+                    "Imagem reconstruida, mas PE nao validado: "
+                ) + peDetails
             );
         }
 
         if (reconstructed.size() >
-            static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+            static_cast<size_t>(
+                std::numeric_limits<jsize>::max()
+            )) {
             throw std::runtime_error(
                 "Imagem grande demais para retornar ao Android."
             );
@@ -1650,7 +2018,9 @@ Java_com_fifa15_android_MainActivity_reconstructImage(
             result,
             0,
             static_cast<jsize>(reconstructed.size()),
-            reinterpret_cast<const jbyte*>(reconstructed.data())
+            reinterpret_cast<const jbyte*>(
+                reconstructed.data()
+            )
         );
 
         if (env->ExceptionCheck()) {
@@ -1658,15 +2028,15 @@ Java_com_fifa15_android_MainActivity_reconstructImage(
             env->DeleteLocalRef(result);
             result = nullptr;
         }
-
-    } catch (const std::exception&) {
+    }
+    catch (const std::exception&) {
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
         }
 
         result = nullptr;
-
-    } catch (...) {
+    }
+    catch (...) {
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
         }
