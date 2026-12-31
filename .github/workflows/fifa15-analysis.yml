@@ -3,6 +3,12 @@ name: FIFA 15 - XenonAnalyse
 on:
   workflow_dispatch:
 
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/fifa15-analysis.yml"
+
 permissions:
   contents: read
 
@@ -34,7 +40,10 @@ jobs:
             --pattern "default.xex" \
             --dir private
 
-          test -s private/default.xex
+          if [ ! -s private/default.xex ]; then
+            echo "ERRO: default.xex nao foi encontrado."
+            exit 1
+          fi
 
           echo "Arquivo original encontrado:"
           ls -lh private/default.xex
