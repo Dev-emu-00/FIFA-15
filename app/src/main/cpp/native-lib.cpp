@@ -493,11 +493,26 @@ static int64_t signExtendPpc(uint32_t value, unsigned int bits) {
                                   (static_cast<int64_t>(1) << bits);
     return static_cast<int64_t>(value);
 }
-static std::string formatPpcAddress(uint64_t address) {
-    std::ostringstream out;
-    out << "0x" << std::uppercase << std::hex << std::setw(8)
-        << std::setfill('0') << address;
-    return out.str();
+static uint64_t calculatePpcBranchTarget(
+    uint32_t instruction,
+    uint32_t rva,
+    uint64_t imageBase,
+    bool conditional
+){
+    const int64_t displacement = conditional
+        ? signExtendPpc((instruction >> 2) & 0x3FFFu, 14) * 4
+        : signExtendPpc((instruction >> 2) & 0x00FFFFFFu, 24) * 4;
+
+    const uint32_t currentAddress =
+        static_cast<uint32_t>(imageBase + rva);
+
+    const uint32_t targetAddress = (instruction & 2u)
+        ? static_cast<uint32_t>(displacement)
+        : static_cast<uint32_t>(
+            currentAddress + static_cast<uint32_t>(displacement)
+        );
+
+    return static_cast<uint64_t>(targetAddress);
 }
 static uint64_t calculatePpcBranchTarget(uint32_t instruction, uint32_t rva,
                                          uint64_t imageBase, bool conditional) {
