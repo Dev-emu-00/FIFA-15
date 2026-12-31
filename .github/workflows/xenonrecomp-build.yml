@@ -1,4 +1,4 @@
-name: XenonRecomp Toolchain Build
+name: FIFA 15 - XenonRecomp Build
 
 on:
   workflow_dispatch:
@@ -11,91 +11,137 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: xenonrecomp-build-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build-xenonrecomp:
-    name: Build XenonAnalyse and XenonRecomp
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
 
     steps:
-      # checkout v7 inclui suporte a repositórios Git SHA-256.
-      - name: Checkout FIFA 15 repository
-        uses: actions/checkout@v7
+      - name: Baixar XenonRecomp oficial
+        uses: actions/checkout@v4
         with:
+          repository: hedge-dev/XenonRecomp
+          ref: main
+          path: XenonRecomp
+          submodules: recursive
           fetch-depth: 1
-          persist-credentials: false
 
-      - name: Show repository Git object format
-        shell: bash
+      - name: Instalar dependencias
         run: |
-          set -euo pipefail
-          git rev-parse --show-object-format
-          git log -1 --oneline
+          set -Eeuo pipefail
 
-      - name: Install build dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y \
-            clang-18 \
-            lld-18 \
-            cmake \
-            ninja-build \
-            git \
-            pkg-config
+            cmake ninja-build clang-18 llvm-18 \
+            lld-18 git gh
 
-          clang-18 --version
           cmake --version
+          clang-18 --version
           ninja --version
 
-      - name: Clone XenonRecomp and submodules
-        shell: bash
+      - name: Verificar submodulos
+        working-directory: XenonRecomp
         run: |
-          set -euo pipefail
-          git clone --recursive --depth 1 https://github.com/hedge-dev/XenonRecomp.git external/XenonRecomp
-          cd external/XenonRecomp
+          set -Eeuo pipefail
+
           git submodule status --recursive
 
-      - name: Configure XenonRecomp
-        shell: bash
+          if git submodule status --recursive | grep -q '^-'; then
+            echo "ERRO: submodulos nao inicializados."
+            exit 1
+          fi
+
+      - name: Configurar CMake
         run: |
-          set -euo pipefail
-          cmake -S external/XenonRecomp -B build/xenonrecomp -G Ninja \
+          set -Eeuo pipefail
+
+          cmake -S XenonRecomp -B XenonRecomp/build \
+            -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang-18 \
             -DCMAKE_CXX_COMPILER=clang++-18
 
-      - name: Build XenonRecomp tools
-        shell: bash
+      - name: Compilar XenonRecomp
         run: |
-          set -euo pipefail
-          cmake --build build/xenonrecomp --parallel 2
+          set -Eeuo pipefail
 
-      - name: Locate and verify generated executables
-        shell: bash
+          mkdir -p diagnostics
+
+          cmake --build XenonRecomp/build \
+            --config Release \
+            --parallel 2 \
+            2>&1 | tee diagnostics/build.log
+
+      - name: Localizar executaveis
         run: |
-          set -euo pipefail
-          mkdir -p output/xenonrecomp-tools
+          set -Eeuo pipefail
 
-          find build/xenonrecomp -type f -executable \
-            \( -name "XenonAnalyse" -o -name "XenonRecomp" \) \
-            -print -exec cp {} output/xenonrecomp-tools/ \;
+          mkdir -p output/bin
 
-          test -x output/xenonrecomp-tools/XenonAnalyse
-          test -x output/xenonrecomp-tools/XenonRecomp
+          echo "Executaveis encontrados:"
+          find XenonRecomp/build -type f -executable -print
 
-          output/xenonrecomp-tools/XenonAnalyse --help || true
-          output/xenonrecomp-tools/XenonRecomp --help || true
+          analyse_path="$(find XenonRecomp/build \
+            -type f -executable \
+            -name XenonAnalyse -print -quit)"
 
-      - name: Upload XenonRecomp tools
+          recomp_path="$(find XenonRecomp/build \
+            -type f -executable \
+            -name XenonRecomp -print -quit)"
+
+          test -n "$analyse_path"
+          test -n "$recomp_path"
+
+          cp "$analyse_path" output/bin/XenonAnalyse
+          cp "$recomp_path" output/bin/XenonRecomp
+
+          chmod +x output/bin/*
+
+          ls -lh output/bin/
+
+      - name: Baixar FIFA 15 XEX
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+
+          mkdir -p private output/analysis
+
+          gh release download fifa15-xex \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "default.xex" \
+            --dir private
+
+          test -s private/default.xex
+
+          ls -lh private/default.xex
+
+      - name: Executar XenonAnalyse
+        run: |
+          set -Eeuo pipefail
+
+          echo "Analisando tabelas de salto do FIFA 15..."
+
+          output/bin/XenonAnalyse \
+            private/default.xex \
+            output/analysis/fifa15_switch_tables.toml \
+            2>&1 | tee diagnostics/xenonanalyse.log
+
+          test -s output/analysis/fifa15_switch_tables.toml
+
+          echo "Analise concluida."
+
+          echo "Linhas do TOML:"
+          wc -l output/analysis/fifa15_switch_tables.toml
+
+          echo "Inicio do relatorio:"
+          head -40 output/analysis/fifa15_switch_tables.toml
+
+      - name: Salvar ferramentas e analises
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: XenonRecomp-Linux-x86_64
-          path: output/xenonrecomp-tools/
-          if-no-files-found: error
-          retention-days: 14
+          name: FIFA-15-XenonRecomp-Analysis
+          path: |
+            output/
+            diagnostics/
+          if-no-files-found: warn
