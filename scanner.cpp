@@ -7,6 +7,8 @@
 #include <vector>
 #include <cstdint>
 #include <exception>
+#include <sstream>
+#include <algorithm>
 
 static bool writeTextFile(const std::string& path, const std::string& content) {
     std::ofstream file(path, std::ios::binary);
@@ -51,6 +53,81 @@ static bool writeBinaryFile(
     }
 
     return true;
+}
+
+static std::string extractSection(
+    const std::string& report,
+    const std::string& startMarker,
+    const std::string& endMarker,
+    const std::string& title
+) {
+    const size_t start = report.find(startMarker);
+    if (start == std::string::npos) {
+        return title + "\n\nSecao nao encontrada no relatorio CFG.\n";
+    }
+
+    const size_t contentStart = start + startMarker.size();
+    size_t end = std::string::npos;
+
+    if (!endMarker.empty()) {
+        end = report.find(endMarker, contentStart);
+    }
+
+    std::string result = title + "\n\n";
+    if (end == std::string::npos) {
+        result += report.substr(contentStart);
+    } else {
+        result += report.substr(contentStart, end - contentStart);
+    }
+
+    return result;
+}
+
+static std::string buildIndirectCallsReport(const std::string& cfgReport) {
+    const std::string startMarker = "=== ARESTAS / REFERENCIAS CRUZADAS ===";
+    const size_t start = cfgReport.find(startMarker);
+
+    std::ostringstream out;
+    out << "FIFA 15 - TRANSFERENCIAS INDIRETAS POWERPC\n\n";
+
+    if (start == std::string::npos) {
+        out << "Secao de arestas nao encontrada no relatorio CFG.\n";
+        return out.str();
+    }
+
+    const size_t contentStart = start + startMarker.size();
+    size_t end = cfgReport.find("=== LIMITACOES ===", contentStart);
+    if (end == std::string::npos) end = cfgReport.size();
+
+    std::istringstream lines(cfgReport.substr(contentStart, end - contentStart));
+    std::string line;
+    size_t matches = 0;
+
+    while (std::getline(lines, line)) {
+        std::string lower = line;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+        if (lower.find("indirect") != std::string::npos ||
+            lower.find("bctr") != std::string::npos ||
+            lower.find("bctrl") != std::string::npos ||
+            lower.find("return-via-lr") != std::string::npos ||
+            lower.find("destino dinamico") != std::string::npos) {
+            out << line << "\n";
+            ++matches;
+        }
+    }
+
+    if (matches == 0) {
+        out << "Nenhuma aresta identificada pelos marcadores de transferencia indireta "
+            << "foi encontrada no texto do CFG.\n";
+    }
+
+    out << "\nTotal de linhas selecionadas: " << matches << "\n";
+    out << "Observacao: relatorio filtrado das arestas do CFG; nao representa "
+        << "resolucao de destinos indiretos por analise de registradores.\n";
+
+    return out.str();
 }
 
 int main(int argc, char** argv) {
@@ -188,14 +265,49 @@ int main(int argc, char** argv) {
             return 12;
         }
 
+        const std::string basicBlocksReport = extractSection(
+            controlFlowReport,
+            "=== BLOCOS BASICOS ===",
+            "=== ARESTAS / REFERENCIAS CRUZADAS ===",
+            "FIFA 15 - BLOCOS BASICOS POWERPC"
+        );
+
+        if (!writeTextFile("output/basic_blocks.txt",
+                           peDetails + "\n" + basicBlocksReport)) {
+            return 13;
+        }
+
+        const std::string crossReferencesReport = extractSection(
+            controlFlowReport,
+            "=== ARESTAS / REFERENCIAS CRUZADAS ===",
+            "=== LIMITACOES ===",
+            "FIFA 15 - REFERENCIAS CRUZADAS POWERPC"
+        );
+
+        if (!writeTextFile("output/cross_references.txt",
+                           peDetails + "\n" + crossReferencesReport)) {
+            return 14;
+        }
+
+        const std::string indirectCallsReport =
+            buildIndirectCallsReport(controlFlowReport);
+
+        if (!writeTextFile("output/indirect_calls.txt",
+                           peDetails + "\n" + indirectCallsReport)) {
+            return 15;
+        }
+
         std::cout << "\nAnalise concluida.\n";
         std::cout << "Relatorios gerados:\n";
         std::cout << " - output/scan.txt\n";
         std::cout << " - output/functions.txt\n";
         std::cout << " - output/control_flow.txt\n";
+        std::cout << " - output/basic_blocks.txt\n";
+        std::cout << " - output/cross_references.txt\n";
+        std::cout << " - output/indirect_calls.txt\n";
         std::cout << " - output/default_reconstructed.exe\n";
-        std::cout << "\nATENCAO: as analises de funcoes e fluxo de controle\n";
-        std::cout << "sao heuristicas e ainda nao representam traducao PowerPC.\n";
+        std::cout << "\nATENCAO: as analises de funcoes, blocos e fluxo de controle\n";
+        std::cout << "sao estaticas/heuristicas e ainda nao representam traducao PowerPC.\n";
 
         return 0;
     }
