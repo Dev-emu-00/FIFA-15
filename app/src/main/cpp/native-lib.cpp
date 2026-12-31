@@ -579,7 +579,6 @@ static bool reconstructBasicImage(
     uint64_t sourceOffset = info.imageDataOffset;
     uint64_t destinationOffset = 0;
 
-    // O IV permanece continuo entre os blocos BASIC.
     uint8_t iv[16] = {};
 
     for (const BasicBlock& block : info.blocks) {
@@ -994,6 +993,10 @@ struct PpcHit {
     uint32_t instruction = 0;
     uint32_t sectionIndex = 0;
     std::string type;
+    uint64_t target = 0;
+    bool hasTarget = false;
+    uint32_t bo = 0;
+    uint32_t bi = 0;
 };
 
 static uint32_t readPpcInstruction(
@@ -1037,8 +1040,95 @@ static bool isPpcBctrl(uint32_t instruction) {
            link == 1;
 }
 
+static bool isPpcBlr(uint32_t instruction) {
+    return instruction == 0x4E800020;
+}
+
+static bool isPpcBclr(uint32_t instruction) {
+    const uint32_t primaryOpcode = instruction >> 26;
+    const uint32_t extendedOpcode = (instruction >> 1) & 0x3FF;
+    const uint32_t link = instruction & 1;
+
+    return primaryOpcode == 19 &&
+           extendedOpcode == 16 &&
+           link == 0;
+}
+
+static bool isPpcBclrl(uint32_t instruction) {
+    const uint32_t primaryOpcode = instruction >> 26;
+    const uint32_t extendedOpcode = (instruction >> 1) & 0x3FF;
+    const uint32_t link = instruction & 1;
+
+    return primaryOpcode == 19 &&
+           extendedOpcode == 16 &&
+           link == 1;
+}
+
+static int64_t signExtendPpc(
+    uint32_t value,
+    unsigned int bits
+) {
+    const uint32_t signBit = 1U << (bits - 1);
+
+    if ((value & signBit) != 0) {
+        return static_cast<int64_t>(value) -
+               (static_cast<int64_t>(1) << bits);
+    }
+
+    return static_cast<int64_t>(value);
+}
+
+static std::string formatPpcAddress(uint64_t address) {
+    std::ostringstream out;
+
+    out << "0x"
+        << std::uppercase << std::hex
+        << std::setw(8) << std::setfill('0')
+        << address;
+
+    return out.str();
+}
+
+static uint64_t calculatePpcBranchTarget(
+    uint32_t instruction,
+    uint32_t rva,
+    uint64_t imageBase,
+    bool conditional
+) {
+    int64_t displacement = 0;
+
+    if (conditional) {
+        const uint32_t bd =
+            (instruction >> 2) & 0x3FFF;
+
+        displacement = signExtendPpc(bd, 14) * 4;
+    } else {
+        const uint32_t li =
+            (instruction >> 2) & 0x00FFFFFF;
+
+        displacement = signExtendPpc(li, 24) * 4;
+    }
+
+    const bool absoluteAddress =
+        (instruction & 2) != 0;
+
+    if (absoluteAddress) {
+        return static_cast<uint64_t>(displacement);
+    }
+
+    const int64_t currentAddress =
+        static_cast<int64_t>(imageBase) +
+        static_cast<int64_t>(rva);
+
+    const int64_t target =
+        currentAddress + displacement;
+
+    return static_cast<uint64_t>(target);
+}
+
 static std::string analyzePowerPcImage(
-    const std::vector<uint8_t>& image
+    const std::vector<uint8_t>& image,
+    size_t maxDetails = 0
 ) {
     std::ostringstream report;
 
@@ -1107,7 +1197,7 @@ static std::string analyzePowerPcImage(
 
     const uint32_t entryPoint = readLE32(optional + 16);
 
-    uint32_t imageBase = 0;
+    uint64_t imageBase = 0;
 
     if (optionalMagic == 0x010B) {
         if (optionalHeaderSize < 96) {
@@ -1120,7 +1210,9 @@ static std::string analyzePowerPcImage(
             return "Erro: cabecalho PE32+ incompleto.";
         }
 
-        imageBase = readLE32(optional + 24);
+        imageBase =
+            static_cast<uint64_t>(readLE32(optional + 24)) |
+            (static_cast<uint64_t>(readLE32(optional + 28)) << 32);
     }
 
     const uint64_t sectionTableOffset =
@@ -1139,7 +1231,7 @@ static std::string analyzePowerPcImage(
 
     report << "Arquitetura: " << machineName(machine) << "\n";
     report << "Machine: " << hexValue(machine) << "\n";
-    report << "Image Base: " << hexValue(imageBase) << "\n";
+    report << "Image Base: " << formatPpcAddress(imageBase) << "\n";
     report << "Entry Point RVA: " << hexValue(entryPoint) << "\n";
     report << "Quantidade de secoes: " << sectionCount << "\n";
 
@@ -1149,6 +1241,13 @@ static std::string analyzePowerPcImage(
     uint64_t mtctrCount = 0;
     uint64_t bctrCount = 0;
     uint64_t bctrlCount = 0;
+    uint64_t bclrCount = 0;
+    uint64_t bclrlCount = 0;
+    uint64_t blrCount = 0;
+    uint64_t bCount = 0;
+    uint64_t blCount = 0;
+    uint64_t bcCount = 0;
+    uint64_t bclCount = 0;
 
     std::vector<PpcHit> hits;
     hits.reserve(5000);
@@ -1221,7 +1320,22 @@ static std::string analyzePowerPcImage(
             const uint32_t rva =
                 static_cast<uint32_t>(rva64);
 
+            const uint32_t primaryOpcode =
+                instruction >> 26;
+
+            const uint32_t extendedOpcode =
+                (instruction >> 1) & 0x3FF;
+
+            const uint32_t link =
+                instruction & 1;
+
             std::string type;
+            bool hasTarget = false;
+            bool conditional = false;
+            uint64_t target = 0;
+
+            uint32_t bo = 0;
+            uint32_t bi = 0;
 
             if (isPpcMtctr(instruction)) {
                 ++mtctrCount;
@@ -1235,14 +1349,75 @@ static std::string analyzePowerPcImage(
                 ++bctrlCount;
                 type = "BCTRL";
             }
+            else if (isPpcBlr(instruction)) {
+                ++blrCount;
+                type = "BLR";
+            }
+            else if (isPpcBclrl(instruction)) {
+                ++bclrlCount;
+                type = "BCLRL";
+                bo = (instruction >> 21) & 0x1F;
+                bi = (instruction >> 16) & 0x1F;
+            }
+            else if (isPpcBclr(instruction)) {
+                ++bclrCount;
+                type = "BCLR";
+                bo = (instruction >> 21) & 0x1F;
+                bi = (instruction >> 16) & 0x1F;
+            }
+            else if (primaryOpcode == 18) {
+                if (link != 0) {
+                    ++blCount;
+                    type = "BL";
+                } else {
+                    ++bCount;
+                    type = "B";
+                }
 
-            if (!type.empty() && hits.size() < 5000) {
+                target = calculatePpcBranchTarget(
+                    instruction,
+                    rva,
+                    imageBase,
+                    false
+                );
+
+                hasTarget = true;
+            }
+            else if (primaryOpcode == 16) {
+                conditional = true;
+
+                bo = (instruction >> 21) & 0x1F;
+                bi = (instruction >> 16) & 0x1F;
+
+                if (link != 0) {
+                    ++bclCount;
+                    type = "BCL";
+                } else {
+                    ++bcCount;
+                    type = "BC";
+                }
+
+                target = calculatePpcBranchTarget(
+                    instruction,
+                    rva,
+                    imageBase,
+                    true
+                );
+
+                hasTarget = true;
+            }
+
+            if (!type.empty()) {
                 PpcHit hit;
 
                 hit.rva = rva;
                 hit.instruction = instruction;
                 hit.sectionIndex = i;
                 hit.type = type;
+                hit.target = target;
+                hit.hasTarget = hasTarget;
+                hit.bo = bo;
+                hit.bi = bi;
 
                 hits.push_back(hit);
             }
@@ -1262,56 +1437,77 @@ static std::string analyzePowerPcImage(
     report << "Instrucoes de 32 bits examinadas: "
            << totalInstructions << "\n";
 
-    report << "Instrucoes mtctr encontradas: "
-           << mtctrCount << "\n";
+    report << "\n--- CONTAGEM DE INSTRUCOES ---\n";
 
-    report << "Instrucoes bctr encontradas: "
-           << bctrCount << "\n";
+    report << "MTCTR: " << mtctrCount << "\n";
+    report << "BCTR: " << bctrCount << "\n";
+    report << "BCTRL: " << bctrlCount << "\n";
+    report << "BCLR: " << bclrCount << "\n";
+    report << "BCLRL: " << bclrlCount << "\n";
+    report << "BLR: " << blrCount << "\n";
+    report << "B: " << bCount << "\n";
+    report << "BL: " << blCount << "\n";
+    report << "BC: " << bcCount << "\n";
+    report << "BCL: " << bclCount << "\n";
 
-    report << "Instrucoes bctrl encontradas: "
-           << bctrlCount << "\n";
-
-    report << "Ocorrencias armazenadas para relatorio: "
+    report << "\nTotal de ocorrencias reconhecidas: "
            << hits.size() << "\n";
 
     report << "\n=== OCORRENCIAS ENCONTRADAS ===\n";
 
-    if (hits.empty()) {
-        report << "Nenhuma instrucao mtctr, bctr ou bctrl encontrada.\n";
-    } else {
-        for (const PpcHit& hit : hits) {
-            const uint64_t virtualAddress =
-                static_cast<uint64_t>(imageBase) + hit.rva;
+    size_t displayed = 0;
 
-            report << "\nTipo: " << hit.type << "\n";
-            report << "RVA: " << hexValue(hit.rva) << "\n";
-
-            report << "Endereco virtual: 0x"
-                   << std::uppercase << std::hex
-                   << virtualAddress << std::dec << "\n";
-
-            report << "Instrucao: "
-                   << hexValue(hit.instruction) << "\n";
+    for (const PpcHit& hit : hits) {
+        if (maxDetails != 0 && displayed >= maxDetails) {
+            break;
         }
+
+        ++displayed;
+
+        const uint64_t virtualAddress =
+            imageBase + hit.rva;
+
+        report << "\nTipo: " << hit.type << "\n";
+        report << "RVA: " << hexValue(hit.rva) << "\n";
+        report << "Endereco virtual: "
+               << formatPpcAddress(virtualAddress) << "\n";
+
+        report << "Instrucao: "
+               << hexValue(hit.instruction) << "\n";
+
+        if (hit.hasTarget) {
+            report << "Destino calculado: "
+                   << formatPpcAddress(hit.target) << "\n";
+        }
+
+        if (hit.type == "BC" || hit.type == "BCL" ||
+            hit.type == "BCLR" || hit.type == "BCLRL") {
+            report << "BO: " << hit.bo << "\n";
+            report << "BI: " << hit.bi << "\n";
+        }
+    }
+
+    if (maxDetails != 0 && hits.size() > displayed) {
+        report << "\nDetalhes limitados a "
+               << displayed << " ocorrencias.\n";
+
+        report << "Ocorrencias adicionais nao exibidas: "
+               << (hits.size() - displayed) << "\n";
     }
 
     report << "\n=== POSSIVEIS PARES DE DESVIO ===\n";
 
-    uint32_t pairCount = 0;
+    uint64_t pairCount = 0;
+    size_t displayedPairs = 0;
 
     for (size_t i = 0; i < hits.size(); ++i) {
         if (hits[i].type != "MTCTR") {
             continue;
         }
 
-        for (size_t j = 0; j < hits.size(); ++j) {
-            if (hits[j].type != "BCTR" &&
-                hits[j].type != "BCTRL") {
-                continue;
-            }
-
-            if (hits[i].sectionIndex != hits[j].sectionIndex) {
-                continue;
+        for (size_t j = i + 1; j < hits.size(); ++j) {
+            if (hits[j].sectionIndex != hits[i].sectionIndex) {
+                break;
             }
 
             if (hits[j].rva <= hits[i].rva) {
@@ -1322,10 +1518,22 @@ static std::string analyzePowerPcImage(
                 hits[j].rva - hits[i].rva;
 
             if (distance > 32) {
+                break;
+            }
+
+            if (hits[j].type != "BCTR" &&
+                hits[j].type != "BCTRL") {
                 continue;
             }
 
             ++pairCount;
+
+            if (maxDetails != 0 &&
+                displayedPairs >= maxDetails) {
+                continue;
+            }
+
+            ++displayedPairs;
 
             report << "\nPossivel par " << pairCount << "\n";
 
@@ -1344,6 +1552,11 @@ static std::string analyzePowerPcImage(
         report << "Nenhum par proximo encontrado.\n";
     }
 
+    if (maxDetails != 0 && pairCount > displayedPairs) {
+        report << "\nDetalhes de pares limitados a "
+               << displayedPairs << ".\n";
+    }
+
     report << "\nTotal de possiveis pares: "
            << pairCount << "\n";
 
@@ -1354,6 +1567,12 @@ static std::string analyzePowerPcImage(
 
     report << "Os pares mtctr + bctr/bctrl sao apenas candidatos "
            << "heuristicos.\n";
+
+    report << "Os destinos de B, BL, BC e BCL sao calculados "
+           << "a partir dos campos de deslocamento da instrucao.\n";
+
+    report << "O calculo de destino nao confirma que o endereco "
+           << "aponta para codigo valido.\n";
 
     report << "Nao existe ainda analise completa de fluxo de controle.\n";
     report << "Nao existe ainda recuperacao completa de jump tables.\n";
@@ -1850,7 +2069,9 @@ Java_com_fifa15_android_MainActivity_analyzePowerPcImage(
             reinterpret_cast<uint8_t*>(bytes) + inputSize
         );
 
-        result = analyzePowerPcImage(image);
+        // No Android, limita somente os detalhes exibidos.
+        // Os contadores continuam considerando todas as ocorrencias.
+        result = analyzePowerPcImage(image, 3000);
     }
     catch (const std::exception& e) {
         result =
