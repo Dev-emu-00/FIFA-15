@@ -20,6 +20,7 @@ jobs:
     steps:
       - name: Preparar Git e dependencias
         run: |
+          set -e
           sudo apt-get update
           sudo apt-get install -y git g++ default-jdk-headless gh
 
@@ -97,6 +98,10 @@ jobs:
           test -s output/scan.txt
           test -s output/functions.txt
           test -s output/control_flow.txt
+          test -s output/basic_blocks.txt
+          test -s output/cross_references.txt
+          test -s output/indirect_calls.txt
+          test -s output/execution.log
 
           echo "Relatorios gerados:"
           ls -lh output/
