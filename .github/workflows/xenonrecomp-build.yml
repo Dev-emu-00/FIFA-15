@@ -22,61 +22,80 @@ jobs:
     timeout-minutes: 45
 
     steps:
+      # checkout v7 inclui suporte a repositórios Git SHA-256.
       - name: Checkout FIFA 15 repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
+          fetch-depth: 1
           persist-credentials: false
 
-      - name: Install build dependencies
+      - name: Show repository Git object format
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-18 lld-18 cmake ninja-build git
+          set -euo pipefail
+          git rev-parse --show-object-format
+          git log -1 --oneline
 
-      - name: Verify toolchain
+      - name: Install build dependencies
+        shell: bash
         run: |
-          clang++-18 --version
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang-18 \
+            lld-18 \
+            cmake \
+            ninja-build \
+            git \
+            pkg-config
+
+          clang-18 --version
           cmake --version
           ninja --version
 
-      - name: Clone XenonRecomp with submodules
+      - name: Clone XenonRecomp and submodules
+        shell: bash
         run: |
-          mkdir -p external
-          git clone --depth 1 --recurse-submodules https://github.com/hedge-dev/XenonRecomp.git external/XenonRecomp
-          git -C external/XenonRecomp submodule status --recursive
+          set -euo pipefail
+          git clone --recursive --depth 1 https://github.com/hedge-dev/XenonRecomp.git external/XenonRecomp
+          cd external/XenonRecomp
+          git submodule status --recursive
 
       - name: Configure XenonRecomp
+        shell: bash
         run: |
-          cmake -S external/XenonRecomp -B external/XenonRecomp/build \
-            -G Ninja \
+          set -euo pipefail
+          cmake -S external/XenonRecomp -B build/xenonrecomp -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang-18 \
-            -DCMAKE_CXX_COMPILER=clang++-18 \
-            -DCMAKE_LINKER=lld-18 \
-            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${GITHUB_WORKSPACE}/external/XenonRecomp/build/bin"
+            -DCMAKE_CXX_COMPILER=clang++-18
 
-      - name: Build XenonAnalyse and XenonRecomp
+      - name: Build XenonRecomp tools
+        shell: bash
         run: |
-          cmake --build external/XenonRecomp/build \
-            --target XenonAnalyse XenonRecomp \
-            --parallel 2
+          set -euo pipefail
+          cmake --build build/xenonrecomp --parallel 2
 
-      - name: Verify generated executables
+      - name: Locate and verify generated executables
+        shell: bash
         run: |
-          test -x external/XenonRecomp/build/bin/XenonAnalyse
-          test -x external/XenonRecomp/build/bin/XenonRecomp
-          external/XenonRecomp/build/bin/XenonAnalyse 2>&1 | tee xenonanalyse-help.log || true
-          external/XenonRecomp/build/bin/XenonRecomp 2>&1 | tee xenonrecomp-help.log || true
-          echo "XenonAnalyse and XenonRecomp executables were built."
-          ls -lh external/XenonRecomp/build/bin/
+          set -euo pipefail
+          mkdir -p output/xenonrecomp-tools
+
+          find build/xenonrecomp -type f -executable \
+            \( -name "XenonAnalyse" -o -name "XenonRecomp" \) \
+            -print -exec cp {} output/xenonrecomp-tools/ \;
+
+          test -x output/xenonrecomp-tools/XenonAnalyse
+          test -x output/xenonrecomp-tools/XenonRecomp
+
+          output/xenonrecomp-tools/XenonAnalyse --help || true
+          output/xenonrecomp-tools/XenonRecomp --help || true
 
       - name: Upload XenonRecomp tools
         uses: actions/upload-artifact@v4
         with:
           name: XenonRecomp-Linux-x86_64
-          path: |
-            external/XenonRecomp/build/bin/XenonAnalyse
-            external/XenonRecomp/build/bin/XenonRecomp
-            xenonanalyse-help.log
-            xenonrecomp-help.log
+          path: output/xenonrecomp-tools/
           if-no-files-found: error
           retention-days: 14
