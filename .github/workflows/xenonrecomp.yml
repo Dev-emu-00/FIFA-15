@@ -1,0 +1,73 @@
+name: FIFA 15 - XenonRecomp Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/xenonrecomp.yml"
+
+jobs:
+  build-xenonrecomp:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Preparar repositorio
+        run: |
+          git init --object-format=sha256
+          git remote add origin https://github.com/${{ github.repository }}.git
+          git fetch --depth=1 origin main
+          git checkout FETCH_HEAD
+
+      - name: Instalar dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake \
+            ninja-build \
+            clang-18 \
+            llvm-18 \
+            lld-18 \
+            git
+
+      - name: Baixar XenonRecomp
+        run: |
+          git clone --recursive \
+            https://github.com/hedge-dev/XenonRecomp.git \
+            external/XenonRecomp
+
+      - name: Configurar compilacao
+        run: |
+          cmake -S external/XenonRecomp \
+            -B build/XenonRecomp \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18
+
+      - name: Compilar XenonRecomp
+        run: |
+          cmake --build build/XenonRecomp \
+            --parallel 2
+
+      - name: Localizar executaveis
+        run: |
+          mkdir -p output/xenonrecomp
+
+          find build/XenonRecomp \
+            -type f \
+            -executable \
+            \( -name "XenonRecomp" \
+            -o -name "XenonAnalyse" \) \
+            -exec cp {} output/xenonrecomp/ \;
+
+          ls -lah output/xenonrecomp
+
+          test -f output/xenonrecomp/XenonRecomp
+          test -f output/xenonrecomp/XenonAnalyse
+
+      - name: Salvar ferramentas
+        uses: actions/upload-artifact@v4
+        with:
+          name: FIFA-15-XenonRecomp-Tools
+          path: output/xenonrecomp/
+          if-no-files-found: error
