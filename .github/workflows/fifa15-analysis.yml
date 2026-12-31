@@ -15,7 +15,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            cmake ninja-build clang-18 llvm-18 lld-18 git
+            cmake \
+            ninja-build \
+            clang-18 \
+            llvm-18 \
+            lld-18 \
+            git \
+            gh
 
       - name: Baixar default.xex da Release privada
         env:
@@ -29,6 +35,8 @@ jobs:
             --dir private
 
           test -s private/default.xex
+
+          echo "Arquivo original encontrado:"
           ls -lh private/default.xex
 
       - name: Baixar XenonRecomp
@@ -37,7 +45,7 @@ jobs:
             https://github.com/hedge-dev/XenonRecomp.git \
             external/XenonRecomp
 
-      - name: Compilar XenonRecomp
+      - name: Configurar XenonRecomp
         run: |
           cmake -S external/XenonRecomp \
             -B build/XenonRecomp \
@@ -46,24 +54,39 @@ jobs:
             -DCMAKE_C_COMPILER=clang-18 \
             -DCMAKE_CXX_COMPILER=clang++-18
 
+      - name: Compilar XenonRecomp
+        run: |
           cmake --build build/XenonRecomp --parallel 2
+
+      - name: Localizar XenonAnalyse
+        run: |
+          ANALYSER=$(find build/XenonRecomp \
+            -type f \
+            -name XenonAnalyse \
+            -executable | head -n 1)
+
+          if [ -z "$ANALYSER" ]; then
+            echo "ERRO: XenonAnalyse nao foi encontrado."
+            find build/XenonRecomp -type f -executable
+            exit 1
+          fi
+
+          echo "XENON_ANALYSER=$ANALYSER" >> "$GITHUB_ENV"
 
       - name: Executar XenonAnalyse
         run: |
           mkdir -p output
 
-          ANALYSER=$(find build/XenonRecomp \
-            -type f -name XenonAnalyse -executable | head -n 1)
-
-          test -n "$ANALYSER"
-
-          "$ANALYSER" \
+          "$XENON_ANALYSER" \
             private/default.xex \
             output/fifa15_jump_tables.toml
 
-          test -f output/fifa15_jump_tables.toml
+          if [ ! -s output/fifa15_jump_tables.toml ]; then
+            echo "ERRO: arquivo TOML nao foi gerado."
+            exit 1
+          fi
 
-          echo "===== RESULTADO DA ANALISE ====="
+          echo "===== ANALISE DO FIFA 15 ====="
           cat output/fifa15_jump_tables.toml
 
       - name: Salvar resultado
@@ -72,3 +95,4 @@ jobs:
           name: FIFA-15-Jump-Tables
           path: output/fifa15_jump_tables.toml
           if-no-files-found: error
+          retention-days: 7
