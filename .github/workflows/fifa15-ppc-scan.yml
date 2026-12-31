@@ -7,6 +7,7 @@ on:
       - main
     paths:
       - ".github/workflows/fifa15-ppc-scan.yml"
+      - "app/src/main/cpp/native-lib.cpp"
 
 permissions:
   contents: read
@@ -16,23 +17,22 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Baixar XenonRecomp
-        run: |
-          git clone --recursive \
-            https://github.com/hedge-dev/XenonRecomp.git \
-            external/XenonRecomp
+      - name: Baixar repositorio
+        uses: actions/checkout@v4
 
       - name: Instalar dependencias
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            cmake ninja-build clang-18 llvm-18 lld-18 gh
+            g++ \
+            default-jdk-headless \
+            gh
 
       - name: Baixar XEX da Release privada
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p private
+          mkdir -p private output
 
           gh release download fifa15-xex \
             --repo "$GITHUB_REPOSITORY" \
@@ -41,178 +41,259 @@ jobs:
 
           test -s private/default.xex
 
-      - name: Compilar ferramentas
-        run: |
-          cmake -S external/XenonRecomp \
-            -B build/XenonRecomp \
-            -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang-18 \
-            -DCMAKE_CXX_COMPILER=clang++-18
-
-          cmake --build build/XenonRecomp --parallel 2
+          echo "XEX baixado:"
+          ls -lh private/default.xex
 
       - name: Preparar scanner
         run: |
-          mkdir -p output
-
           cat > scanner.cpp <<'EOF'
-          #include <cstdint>
-          #include <cstdio>
-          #include <fstream>
-          #include <vector>
-          #include <iterator>
+          #include "app/src/main/cpp/native-lib.cpp"
 
-          static uint32_t readBE32(const uint8_t* p) {
-              return (uint32_t(p[0]) << 24) |
-                     (uint32_t(p[1]) << 16) |
-                     (uint32_t(p[2]) << 8) |
-                     uint32_t(p[3]);
-          }
+          #include <fstream>
+          #include <iostream>
 
           int main(int argc, char** argv) {
-              if (argc != 2) return 1;
-
-              std::ifstream f(argv[1], std::ios::binary);
-              if (!f) return 2;
-
-              std::vector<uint8_t> b(
-                  (std::istreambuf_iterator<char>(f)),
-                  std::istreambuf_iterator<char>()
-              );
-
-              if (b.size() < 0x1000 ||
-                  b[0] != 'M' || b[1] != 'Z') {
-                  std::puts("Arquivo PE invalido.");
-                  return 3;
-              }
-
-              uint32_t pe = uint32_t(b[0x3c]) |
-                            (uint32_t(b[0x3d]) << 8) |
-                            (uint32_t(b[0x3e]) << 16) |
-                            (uint32_t(b[0x3f]) << 24);
-
-              if (pe > b.size() - 24 ||
-                  b[pe] != 'P' || b[pe+1] != 'E' ||
-                  b[pe+2] != 0 || b[pe+3] != 0) {
-                  std::puts("Assinatura PE invalida.");
-                  return 4;
-              }
-
-              uint16_t sections =
-                  uint16_t(b[pe+6]) |
-                  (uint16_t(b[pe+7]) << 8);
-
-              uint16_t optionalSize =
-                  uint16_t(b[pe+20]) |
-                  (uint16_t(b[pe+21]) << 8);
-
-              size_t table = pe + 24 + optionalSize;
-
-              std::puts("FIFA 15 - POWERPC SCANNER");
-              std::printf("Arquivo: %zu bytes\n", b.size());
-              std::printf("Secoes PE: %u\n", sections);
-
-              size_t totalMTCTR = 0;
-              size_t totalBCTR = 0;
-              size_t totalBCTRL = 0;
-
-              for (uint16_t s = 0; s < sections; ++s) {
-                  size_t h = table + size_t(s) * 40;
-                  if (h > b.size() || b.size() - h < 40) break;
-
-                  char name[9] = {};
-                  for (int i = 0; i < 8; ++i)
-                      name[i] = char(b[h+i]);
-
-                  uint32_t virtualSize = readBE32(b.data()+h+8);
-                  uint32_t virtualAddress = readBE32(b.data()+h+12);
-
-                  uint32_t rawSize =
-                      uint32_t(b[h+16]) |
-                      (uint32_t(b[h+17]) << 8) |
-                      (uint32_t(b[h+18]) << 16) |
-                      (uint32_t(b[h+19]) << 24);
-
-                  uint32_t rawOffset =
-                      uint32_t(b[h+20]) |
-                      (uint32_t(b[h+21]) << 8) |
-                      (uint32_t(b[h+22]) << 16) |
-                      (uint32_t(b[h+23]) << 24);
-
-                  uint32_t flags = readBE32(b.data()+h+36);
-
-                  if (!(flags & 0x20000000)) continue;
-
-                  if (rawOffset > b.size() ||
-                      rawSize > b.size() - rawOffset) continue;
-
-                  size_t mtctr = 0, bctr = 0, bctrl = 0;
-
-                  std::printf("\nSecao executavel: %s\n", name);
-                  std::printf("RVA: 0x%08X\n", virtualAddress);
-                  std::printf("Virtual size: 0x%08X\n", virtualSize);
-                  std::printf("Raw size: 0x%08X\n", rawSize);
-
-                  for (uint32_t i = 0; i + 4 <= rawSize; i += 4) {
-                      uint32_t ins = readBE32(b.data()+rawOffset+i);
-                      uint32_t primary = ins >> 26;
-                      uint32_t xo = (ins >> 1) & 0x3ff;
-
-                      if (primary == 31 && xo == 467) {
-                          ++mtctr;
-                          if (totalMTCTR < 1000)
-                              std::printf("mtctr RVA 0x%08X\n",
-                                  virtualAddress+i);
-                      }
-
-                      if (primary == 19 && xo == 528) {
-                          uint32_t lk = ins & 1;
-                          if (lk) {
-                              ++bctrl;
-                              if (totalBCTRL < 1000)
-                                  std::printf("bctrl RVA 0x%08X\n",
-                                      virtualAddress+i);
-                          } else {
-                              ++bctr;
-                              if (totalBCTR < 1000)
-                                  std::printf("bctr RVA 0x%08X\n",
-                                      virtualAddress+i);
-                          }
-                      }
+              try {
+                  if (argc != 2) {
+                      std::cerr << "Uso: scanner arquivo.xex\n";
+                      return 1;
                   }
 
-                  totalMTCTR += mtctr;
-                  totalBCTR += bctr;
-                  totalBCTRL += bctrl;
+                  std::ifstream file(
+                      argv[1],
+                      std::ios::binary
+                  );
 
-                  std::printf("mtctr encontrados: %zu\n", mtctr);
-                  std::printf("bctr encontrados: %zu\n", bctr);
-                  std::printf("bctrl encontrados: %zu\n", bctrl);
+                  if (!file) {
+                      std::cerr << "Erro ao abrir XEX.\n";
+                      return 2;
+                  }
+
+                  std::vector<uint8_t> xex(
+                      (std::istreambuf_iterator<char>(file)),
+                      std::istreambuf_iterator<char>()
+                  );
+
+                  std::cout << "FIFA 15 - RECONSTRUCAO E SCANNER\n";
+                  std::cout << "XEX recebido: "
+                            << xex.size() << " bytes\n";
+
+                  if (xex.size() < 24 ||
+                      readBE32(xex.data()) != 0x58455832) {
+                      std::cerr << "Arquivo XEX2 invalido.\n";
+                      return 3;
+                  }
+
+                  const uint32_t imageDataOffset =
+                      readBE32(xex.data() + 8);
+
+                  const uint32_t securityOffset =
+                      readBE32(xex.data() + 16);
+
+                  const uint32_t optionalCount =
+                      readBE32(xex.data() + 20);
+
+                  if (optionalCount > 8192) {
+                      std::cerr
+                          << "Cabecalhos opcionais invalidos.\n";
+                      return 4;
+                  }
+
+                  if (!isRangeValid(
+                      xex.size(),
+                      securityOffset,
+                      0x184
+                  )) {
+                      std::cerr
+                          << "Cabecalho de seguranca incompleto.\n";
+                      return 5;
+                  }
+
+                  XexInfo info;
+
+                  info.imageDataOffset = imageDataOffset;
+                  info.securityOffset = securityOffset;
+
+                  info.imageSize =
+                      readBE32(
+                          xex.data() + securityOffset + 4
+                      );
+
+                  info.pageCount =
+                      readBE32(
+                          xex.data() + securityOffset + 0x180
+                      );
+
+                  if (!findFileFormat(
+                      xex.data(),
+                      xex.size(),
+                      optionalCount,
+                      info
+                  )) {
+                      std::cerr
+                          << "FILE_FORMAT nao encontrado.\n";
+                      return 6;
+                  }
+
+                  std::cout << "Compressao: "
+                            << info.compressionType << "\n";
+
+                  std::cout << "Criptografia: "
+                            << info.encryptionType << "\n";
+
+                  std::cout << "Tamanho PE esperado: "
+                            << info.imageSize << " bytes\n";
+
+                  std::vector<uint8_t> reconstructed;
+                  std::string error;
+
+                  std::cout
+                      << "\nReconstruindo imagem XEX2...\n";
+
+                  if (!reconstructBasicImage(
+                      xex.data(),
+                      xex.size(),
+                      info,
+                      reconstructed,
+                      error
+                  )) {
+                      std::cerr
+                          << "Falha na reconstrucao: "
+                          << error << "\n";
+                      return 7;
+                  }
+
+                  std::cout
+                      << "Reconstrucao concluida: "
+                      << reconstructed.size()
+                      << " bytes\n";
+
+                  std::string peDetails;
+
+                  if (!validatePeImage(
+                      reconstructed,
+                      peDetails
+                  )) {
+                      std::cerr
+                          << "PE nao validado:\n"
+                          << peDetails << "\n";
+                      return 8;
+                  }
+
+                  std::ofstream peFile(
+                      "output/default_reconstructed.exe",
+                      std::ios::binary
+                  );
+
+                  if (!peFile) {
+                      std::cerr
+                          << "Nao foi possivel salvar o PE.\n";
+                      return 9;
+                  }
+
+                  peFile.write(
+                      reinterpret_cast<const char*>(
+                          reconstructed.data()
+                      ),
+                      static_cast<std::streamsize>(
+                          reconstructed.size()
+                      )
+                  );
+
+                  peFile.close();
+
+                  if (!peFile) {
+                      std::cerr
+                          << "Erro ao gravar o PE reconstruido.\n";
+                      return 10;
+                  }
+
+                  std::cout
+                      << "PE reconstruido salvo.\n";
+
+                  std::cout
+                      << "\nExecutando analise PowerPC...\n";
+
+                  const std::string scan =
+                      analyzePowerPcImage(reconstructed);
+
+                  std::ofstream report(
+                      "output/scan.txt"
+                  );
+
+                  if (!report) {
+                      std::cerr
+                          << "Nao foi possivel criar scan.txt.\n";
+                      return 11;
+                  }
+
+                  report << peDetails << "\n";
+                  report << scan;
+                  report.close();
+
+                  if (!report) {
+                      std::cerr
+                          << "Erro ao salvar relatorio.\n";
+                      return 12;
+                  }
+
+                  std::cout
+                      << "\nAnalise concluida.\n";
+
+                  std::cout
+                      << "Relatorio: output/scan.txt\n";
+
+                  return 0;
               }
-
-              std::puts("\n===== TOTAIS =====");
-              std::printf("mtctr: %zu\n", totalMTCTR);
-              std::printf("bctr: %zu\n", totalBCTR);
-              std::printf("bctrl: %zu\n", totalBCTRL);
-
-              return 0;
+              catch (const std::exception& e) {
+                  std::cerr
+                      << "Erro inesperado: "
+                      << e.what() << "\n";
+                  return 20;
+              }
+              catch (...) {
+                  std::cerr
+                      << "Erro desconhecido.\n";
+                  return 21;
+              }
           }
           EOF
 
       - name: Compilar scanner
         run: |
-          clang++-18 -std=c++17 -O2 \
-            scanner.cpp -o scanner
+          JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+
+          echo "JAVA_HOME=$JAVA_HOME"
+
+          g++ -std=c++17 -O2 \
+            -Wall -Wextra \
+            -I"$JAVA_HOME/include" \
+            -I"$JAVA_HOME/include/linux" \
+            scanner.cpp \
+            -o scanner
 
       - name: Executar scanner
         run: |
-          ./scanner private/default.xex > output/scan.txt
-          cat output/scan.txt
+          mkdir -p output
 
-      - name: Salvar diagnostico
+          set +e
+          ./scanner private/default.xex \
+            > output/execution.log 2>&1
+
+          status=$?
+
+          cat output/execution.log
+
+          echo "Scanner exit code: $status"
+
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+
+      - name: Salvar diagnosticos
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: FIFA-15-PowerPC-Scan
-          path: output/scan.txt
-          if-no-files-found: error
+          path: output/
+          if-no-files-found: warn
