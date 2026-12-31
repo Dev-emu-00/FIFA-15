@@ -17,40 +17,61 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Baixar repositorio
-        uses: actions/checkout@v4
-
-      - name: Instalar dependencias
+      - name: Preparar Git e dependencias
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            g++ \
-            default-jdk-headless \
-            gh
+          sudo apt-get install -y git g++ default-jdk-headless gh
+
+          git --version
+          git config --global init.defaultObjectFormat sha256
+
+      - name: Baixar branch main com Git nativo
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+
+          git clone \
+            --branch main \
+            --single-branch \
+            --depth 1 \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            fifa15-source
+
+          cd fifa15-source
+
+          echo "Repositorio baixado:"
+          git log -1 --oneline
+
+          echo "Formato do repositorio:"
+          git rev-parse --show-object-format
+
+          test -f app/src/main/cpp/native-lib.cpp
 
       - name: Baixar XEX da Release privada
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p private output
+          mkdir -p fifa15-source/private fifa15-source/output
 
           gh release download fifa15-xex \
             --repo "$GITHUB_REPOSITORY" \
             --pattern "default.xex" \
-            --dir private
+            --dir fifa15-source/private
 
-          test -s private/default.xex
+          test -s fifa15-source/private/default.xex
 
-          echo "XEX baixado:"
-          ls -lh private/default.xex
+          ls -lh fifa15-source/private/default.xex
 
       - name: Preparar scanner
+        working-directory: fifa15-source
         run: |
           cat > scanner.cpp <<'EOF'
           #include "app/src/main/cpp/native-lib.cpp"
 
           #include <fstream>
           #include <iostream>
+          #include <iterator>
 
           int main(int argc, char** argv) {
               try {
@@ -59,10 +80,7 @@ jobs:
                       return 1;
                   }
 
-                  std::ifstream file(
-                      argv[1],
-                      std::ios::binary
-                  );
+                  std::ifstream file(argv[1], std::ios::binary);
 
                   if (!file) {
                       std::cerr << "Erro ao abrir XEX.\n";
@@ -94,89 +112,56 @@ jobs:
                       readBE32(xex.data() + 20);
 
                   if (optionalCount > 8192) {
-                      std::cerr
-                          << "Cabecalhos opcionais invalidos.\n";
+                      std::cerr << "Cabecalhos opcionais invalidos.\n";
                       return 4;
                   }
 
-                  if (!isRangeValid(
-                      xex.size(),
-                      securityOffset,
-                      0x184
-                  )) {
-                      std::cerr
-                          << "Cabecalho de seguranca incompleto.\n";
+                  if (!isRangeValid(xex.size(), securityOffset, 0x184)) {
+                      std::cerr << "Cabecalho de seguranca incompleto.\n";
                       return 5;
                   }
 
                   XexInfo info;
-
                   info.imageDataOffset = imageDataOffset;
                   info.securityOffset = securityOffset;
 
                   info.imageSize =
-                      readBE32(
-                          xex.data() + securityOffset + 4
-                      );
+                      readBE32(xex.data() + securityOffset + 4);
 
                   info.pageCount =
-                      readBE32(
-                          xex.data() + securityOffset + 0x180
-                      );
+                      readBE32(xex.data() + securityOffset + 0x180);
 
                   if (!findFileFormat(
-                      xex.data(),
-                      xex.size(),
-                      optionalCount,
-                      info
-                  )) {
-                      std::cerr
-                          << "FILE_FORMAT nao encontrado.\n";
+                      xex.data(), xex.size(), optionalCount, info)) {
+                      std::cerr << "FILE_FORMAT nao encontrado.\n";
                       return 6;
                   }
 
                   std::cout << "Compressao: "
                             << info.compressionType << "\n";
-
                   std::cout << "Criptografia: "
                             << info.encryptionType << "\n";
-
                   std::cout << "Tamanho PE esperado: "
                             << info.imageSize << " bytes\n";
 
                   std::vector<uint8_t> reconstructed;
                   std::string error;
 
-                  std::cout
-                      << "\nReconstruindo imagem XEX2...\n";
+                  std::cout << "Reconstruindo imagem XEX2...\n";
 
                   if (!reconstructBasicImage(
-                      xex.data(),
-                      xex.size(),
-                      info,
-                      reconstructed,
-                      error
-                  )) {
-                      std::cerr
-                          << "Falha na reconstrucao: "
-                          << error << "\n";
+                      xex.data(), xex.size(), info,
+                      reconstructed, error)) {
+                      std::cerr << "Falha na reconstrucao: "
+                                << error << "\n";
                       return 7;
                   }
 
-                  std::cout
-                      << "Reconstrucao concluida: "
-                      << reconstructed.size()
-                      << " bytes\n";
-
                   std::string peDetails;
 
-                  if (!validatePeImage(
-                      reconstructed,
-                      peDetails
-                  )) {
-                      std::cerr
-                          << "PE nao validado:\n"
-                          << peDetails << "\n";
+                  if (!validatePeImage(reconstructed, peDetails)) {
+                      std::cerr << "PE nao validado:\n"
+                                << peDetails << "\n";
                       return 8;
                   }
 
@@ -186,114 +171,82 @@ jobs:
                   );
 
                   if (!peFile) {
-                      std::cerr
-                          << "Nao foi possivel salvar o PE.\n";
+                      std::cerr << "Nao foi possivel salvar o PE.\n";
                       return 9;
                   }
 
                   peFile.write(
-                      reinterpret_cast<const char*>(
-                          reconstructed.data()
-                      ),
-                      static_cast<std::streamsize>(
-                          reconstructed.size()
-                      )
+                      reinterpret_cast<const char*>(reconstructed.data()),
+                      static_cast<std::streamsize>(reconstructed.size())
                   );
 
                   peFile.close();
 
                   if (!peFile) {
-                      std::cerr
-                          << "Erro ao gravar o PE reconstruido.\n";
+                      std::cerr << "Erro ao gravar o PE.\n";
                       return 10;
                   }
-
-                  std::cout
-                      << "PE reconstruido salvo.\n";
-
-                  std::cout
-                      << "\nExecutando analise PowerPC...\n";
 
                   const std::string scan =
                       analyzePowerPcImage(reconstructed);
 
-                  std::ofstream report(
-                      "output/scan.txt"
-                  );
+                  std::ofstream report("output/scan.txt");
 
                   if (!report) {
-                      std::cerr
-                          << "Nao foi possivel criar scan.txt.\n";
+                      std::cerr << "Nao foi possivel criar scan.txt.\n";
                       return 11;
                   }
 
-                  report << peDetails << "\n";
-                  report << scan;
+                  report << peDetails << "\n" << scan;
                   report.close();
 
                   if (!report) {
-                      std::cerr
-                          << "Erro ao salvar relatorio.\n";
+                      std::cerr << "Erro ao salvar relatorio.\n";
                       return 12;
                   }
 
-                  std::cout
-                      << "\nAnalise concluida.\n";
-
-                  std::cout
-                      << "Relatorio: output/scan.txt\n";
-
+                  std::cout << "Analise concluida.\n";
                   return 0;
               }
               catch (const std::exception& e) {
-                  std::cerr
-                      << "Erro inesperado: "
-                      << e.what() << "\n";
+                  std::cerr << "Erro inesperado: "
+                            << e.what() << "\n";
                   return 20;
               }
               catch (...) {
-                  std::cerr
-                      << "Erro desconhecido.\n";
+                  std::cerr << "Erro desconhecido.\n";
                   return 21;
               }
           }
           EOF
 
       - name: Compilar scanner
+        working-directory: fifa15-source
         run: |
           JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 
-          echo "JAVA_HOME=$JAVA_HOME"
-
-          g++ -std=c++17 -O2 \
-            -Wall -Wextra \
+          g++ -std=c++17 -O2 -Wall -Wextra \
             -I"$JAVA_HOME/include" \
             -I"$JAVA_HOME/include/linux" \
-            scanner.cpp \
-            -o scanner
+            scanner.cpp -o scanner
 
       - name: Executar scanner
+        working-directory: fifa15-source
         run: |
-          mkdir -p output
-
           set +e
           ./scanner private/default.xex \
             > output/execution.log 2>&1
 
           status=$?
-
           cat output/execution.log
 
           echo "Scanner exit code: $status"
-
-          if [ "$status" -ne 0 ]; then
-            exit "$status"
-          fi
+          exit "$status"
 
       - name: Salvar diagnosticos
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: FIFA-15-PowerPC-Scan
-          path: output/
+          path: fifa15-source/output/
           if-no-files-found: warn
