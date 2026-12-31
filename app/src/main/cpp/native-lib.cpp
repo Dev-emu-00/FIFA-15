@@ -883,6 +883,300 @@ static std::string analyzePowerPcFunctions(const std::vector<uint8_t>& image,
 }
 
 // ============================================================
+// GRAFO DE FLUXO DE CONTROLE (CFG) E REFERENCIAS CRUZADAS
+// ============================================================
+
+struct PpcCfgBlock {
+    uint32_t startRva = 0;
+    uint32_t endRva = 0;
+    size_t sectionIndex = 0;
+    uint32_t lastInstruction = 0;
+};
+
+struct PpcCfgEdge {
+    uint32_t sourceRva = 0;
+    uint32_t targetRva = 0;
+    std::string kind;
+    bool targetValid = false;
+};
+
+static bool ppcIsConditionalBranch(uint32_t ins) {
+    const uint32_t op = ins >> 26;
+    if (op == 16) return true; // BC / BCL
+    if (isPpcBclr(ins) || isPpcBclrl(ins)) {
+        const uint32_t bo = (ins >> 21) & 31;
+        return bo != 20; // BO=20 representa o caso incondicional comum.
+    }
+    return false;
+}
+
+static bool ppcIsControlTransfer(uint32_t ins) {
+    const uint32_t op = ins >> 26;
+    return op == 16 || op == 18 ||
+           isPpcBlr(ins) || isPpcBclr(ins) || isPpcBclrl(ins) ||
+           isPpcBctr(ins) || isPpcBctrl(ins);
+}
+
+static std::string analyzePowerPcControlFlow(const std::vector<uint8_t>& image,
+                                             size_t maxDetails = 3000) {
+    uint64_t imageBase = 0;
+    uint32_t entryPoint = 0;
+    uint16_t machine = 0;
+    std::vector<PeSection> sections;
+    std::string error;
+    if (!parsePpcPe(image, imageBase, entryPoint, sections, machine, error))
+        return "Erro: " + error;
+
+    std::vector<PpcExecutableSection> executable;
+    std::vector<std::set<uint32_t> > leaders;
+    auto findSectionByRva = [&](uint32_t rva) -> int {
+        for (size_t i = 0; i < executable.size(); ++i) {
+            const PeSection& sec = executable[i].section;
+            const uint64_t delta = static_cast<uint64_t>(rva) - sec.virtualAddress;
+            if (rva >= sec.virtualAddress && delta < sec.rawSize && (delta & 3) == 0)
+                return static_cast<int>(i);
+        }
+        return -1;
+    };
+
+    for (size_t i = 0; i < sections.size(); ++i) {
+        const PeSection& sec = sections[i];
+        if (!(sec.characteristics & 0x20000000) || sec.rawSize < 4) continue;
+        if (!isRangeValid(image.size(), sec.rawOffset, sec.rawSize)) continue;
+        PpcExecutableSection item;
+        item.index = i;
+        item.section = sec;
+        item.virtualEnd = static_cast<uint64_t>(sec.virtualAddress) + sec.rawSize;
+        item.rawEnd = static_cast<uint64_t>(sec.rawOffset) + sec.rawSize;
+        executable.push_back(item);
+        leaders.emplace_back();
+        leaders.back().insert(sec.virtualAddress);
+    }
+    if (executable.empty())
+        return "Erro: nenhuma secao executavel valida encontrada.";
+
+    uint64_t scannedInstructions = 0;
+    uint64_t directBranches = 0, directCalls = 0, conditionalBranches = 0;
+    uint64_t indirectBranches = 0, indirectCalls = 0, returns = 0;
+    uint64_t unresolvedTargets = 0;
+
+    // Primeira passagem: localizar leaders (inicios de blocos).
+    for (size_t si = 0; si < executable.size(); ++si) {
+        const PeSection& sec = executable[si].section;
+        const uint32_t count = sec.rawSize / 4;
+        const uint8_t* code = image.data() + sec.rawOffset;
+        scannedInstructions += count;
+        for (uint32_t n = 0; n < count; ++n) {
+            const uint64_t rva64 = static_cast<uint64_t>(sec.virtualAddress) +
+                                   static_cast<uint64_t>(n) * 4;
+            if (rva64 > UINT32_MAX) break;
+            const uint32_t rva = static_cast<uint32_t>(rva64);
+            const uint32_t ins = readPpcInstruction(code + static_cast<size_t>(n) * 4);
+            const uint32_t op = ins >> 26;
+            const bool link = (ins & 1) != 0;
+            const bool direct = op == 18 || op == 16;
+            if (direct) {
+                const uint64_t target = calculatePpcBranchTarget(ins, rva, imageBase, op == 16);
+                uint64_t targetRva64 = UINT64_MAX;
+                if (target >= imageBase) targetRva64 = target - imageBase;
+                if (targetRva64 <= UINT32_MAX) {
+                    const uint32_t targetRva = static_cast<uint32_t>(targetRva64);
+                    const int targetSection = findSectionByRva(targetRva);
+                    if (targetSection >= 0)
+                        leaders[static_cast<size_t>(targetSection)].insert(targetRva);
+                    else
+                        ++unresolvedTargets;
+                } else {
+                    ++unresolvedTargets;
+                }
+                // BL/BCL retornam ao endereco seguinte; BC tambem pode seguir.
+                if (op == 16 || link) {
+                    const uint64_t next = rva64 + 4;
+                    if (next < executable[si].virtualEnd && next <= UINT32_MAX)
+                        leaders[si].insert(static_cast<uint32_t>(next));
+                }
+            } else if (ppcIsControlTransfer(ins)) {
+                const uint64_t next = rva64 + 4;
+                if (next < executable[si].virtualEnd && next <= UINT32_MAX &&
+                    (isPpcBctrl(ins) || isPpcBclrl(ins) ||
+                     isPpcBclr(ins) || !isPpcBlr(ins)))
+                    leaders[si].insert(static_cast<uint32_t>(next));
+            }
+        }
+    }
+
+    if (entryPoint != 0) {
+        const int epSection = findSectionByRva(entryPoint);
+        if (epSection >= 0) leaders[static_cast<size_t>(epSection)].insert(entryPoint);
+    }
+
+    // Materializar blocos a partir dos leaders, parando no primeiro terminador.
+    std::vector<PpcCfgBlock> blocks;
+    std::map<uint32_t, size_t> blockByStart;
+    for (size_t si = 0; si < executable.size(); ++si) {
+        const PeSection& sec = executable[si].section;
+        std::vector<uint32_t> starts(leaders[si].begin(), leaders[si].end());
+        for (size_t k = 0; k < starts.size(); ++k) {
+            const uint32_t start = starts[k];
+            if (start < sec.virtualAddress) continue;
+            const uint64_t startDelta = static_cast<uint64_t>(start) - sec.virtualAddress;
+            if ((startDelta & 3) || startDelta >= sec.rawSize) continue;
+            uint64_t limit = sec.rawSize;
+            if (k + 1 < starts.size()) {
+                const uint64_t nextDelta = static_cast<uint64_t>(starts[k + 1]) - sec.virtualAddress;
+                if (nextDelta > startDelta) limit = std::min(limit, nextDelta);
+            }
+            uint64_t end = startDelta;
+            uint32_t last = 0;
+            while (end + 4 <= limit) {
+                last = readPpcInstruction(image.data() + sec.rawOffset +
+                                          static_cast<size_t>(end));
+                end += 4;
+                if (ppcIsControlTransfer(last)) break;
+            }
+            if (end <= startDelta) continue;
+            PpcCfgBlock block;
+            block.startRva = start;
+            block.endRva = static_cast<uint32_t>(
+                static_cast<uint64_t>(sec.virtualAddress) + end - 4);
+            block.sectionIndex = si;
+            block.lastInstruction = last;
+            blockByStart[block.startRva] = blocks.size();
+            blocks.push_back(block);
+        }
+    }
+
+    std::vector<PpcCfgEdge> edges;
+    auto addEdge = [&](uint32_t source, uint64_t target, const std::string& kind) {
+        PpcCfgEdge edge;
+        edge.sourceRva = source;
+        edge.kind = kind;
+        if (target <= UINT32_MAX) {
+            edge.targetRva = static_cast<uint32_t>(target);
+            edge.targetValid = blockByStart.find(edge.targetRva) != blockByStart.end();
+        }
+        edges.push_back(edge);
+    };
+
+    // Segunda passagem: criar arestas explicitas entre blocos.
+    for (const PpcCfgBlock& block : blocks) {
+        const PeSection& sec = executable[block.sectionIndex].section;
+        const uint64_t offset = static_cast<uint64_t>(block.endRva) - sec.virtualAddress;
+        const uint32_t ins = readPpcInstruction(image.data() + sec.rawOffset +
+                                                static_cast<size_t>(offset));
+        const uint32_t op = ins >> 26;
+        const bool link = (ins & 1) != 0;
+        const uint64_t nextRva = static_cast<uint64_t>(block.endRva) + 4;
+        const bool hasNext = nextRva <= UINT32_MAX &&
+                             blockByStart.find(static_cast<uint32_t>(nextRva)) != blockByStart.end();
+
+        if (op == 18 || op == 16) {
+            const uint64_t target = calculatePpcBranchTarget(ins, block.endRva,
+                                                             imageBase, op == 16);
+            uint64_t targetRva = UINT64_MAX;
+            if (target >= imageBase) targetRva = target - imageBase;
+            const int targetSection = targetRva <= UINT32_MAX
+                ? findSectionByRva(static_cast<uint32_t>(targetRva)) : -1;
+
+            if (op == 18 && !link) {
+                ++directBranches;
+                addEdge(block.endRva, targetSection >= 0 ? targetRva : UINT64_MAX, "branch");
+            } else if (op == 18 && link) {
+                ++directCalls;
+                addEdge(block.endRva, targetSection >= 0 ? targetRva : UINT64_MAX, "call");
+                if (hasNext) addEdge(block.endRva, nextRva, "fallthrough");
+            } else if (op == 16 && !link) {
+                ++conditionalBranches;
+                addEdge(block.endRva, targetSection >= 0 ? targetRva : UINT64_MAX,
+                        "conditional-taken");
+                if (hasNext) addEdge(block.endRva, nextRva, "fallthrough");
+            } else {
+                ++directCalls;
+                addEdge(block.endRva, targetSection >= 0 ? targetRva : UINT64_MAX,
+                        "conditional-call");
+                if (hasNext) addEdge(block.endRva, nextRva, "fallthrough");
+            }
+        } else if (isPpcBctrl(ins) || isPpcBclrl(ins)) {
+            ++indirectCalls;
+            addEdge(block.endRva, UINT64_MAX, "indirect-call-unresolved");
+            if (hasNext) addEdge(block.endRva, nextRva, "fallthrough");
+        } else if (isPpcBctr(ins)) {
+            ++indirectBranches;
+            addEdge(block.endRva, UINT64_MAX, "indirect-branch-unresolved");
+        } else if (isPpcBlr(ins) || isPpcBclr(ins)) {
+            ++returns;
+            addEdge(block.endRva, UINT64_MAX, "return-via-LR");
+            if (isPpcBclr(ins) && ppcIsConditionalBranch(ins) && hasNext)
+                addEdge(block.endRva, nextRva, "fallthrough");
+        } else if (hasNext) {
+            addEdge(block.endRva, nextRva, "fallthrough");
+        }
+    }
+
+    std::map<std::string, uint64_t> edgeCounts;
+    for (const PpcCfgEdge& edge : edges) ++edgeCounts[edge.kind];
+
+    std::ostringstream out;
+    out << "FIFA 15 - GRAFO DE FLUXO DE CONTROLE POWERPC (CFG)\n\n";
+    out << "Machine: " << hexValue(machine) << " (" << machineName(machine) << ")\n";
+    out << "Image Base: " << formatPpcAddress(imageBase) << "\n";
+    out << "Entry Point RVA: " << hexValue(entryPoint) << "\n";
+    out << "Instrucoes examinadas: " << scannedInstructions << "\n";
+    out << "Secoes executaveis: " << executable.size() << "\n";
+    out << "Blocos basicos construidos: " << blocks.size() << "\n";
+    out << "Arestas do CFG: " << edges.size() << "\n\n";
+    out << "=== CONTAGEM DE TRANSFERENCIAS ===\n";
+    out << "Desvios diretos B: " << directBranches << "\n";
+    out << "Chamadas diretas BL/BCL: " << directCalls << "\n";
+    out << "Desvios condicionais BC: " << conditionalBranches << "\n";
+    out << "Chamadas indiretas BCTRL/BCLRL: " << indirectCalls << "\n";
+    out << "Desvios indiretos BCTR: " << indirectBranches << "\n";
+    out << "Retornos via LR: " << returns << "\n";
+    out << "Destinos diretos fora de secoes executaveis/alinhadas: "
+        << unresolvedTargets << "\n\n";
+
+    out << "=== ARESTAS POR TIPO ===\n";
+    for (const auto& item : edgeCounts)
+        out << item.first << ": " << item.second << "\n";
+
+    out << "\n=== BLOCOS BASICOS ===\n";
+    const size_t blockLimit = maxDetails ? std::min(maxDetails, blocks.size()) : blocks.size();
+    for (size_t i = 0; i < blockLimit; ++i) {
+        const PpcCfgBlock& b = blocks[i];
+        out << "BB" << i << ": RVA " << hexValue(b.startRva)
+            << " - " << hexValue(b.endRva)
+            << " | ultima instrucao " << hexValue(b.lastInstruction);
+        if (b.startRva == entryPoint) out << " | ENTRY POINT";
+        out << "\n";
+    }
+    if (blocks.size() > blockLimit)
+        out << "Blocos omitidos por limite de detalhes: " << (blocks.size() - blockLimit) << "\n";
+
+    out << "\n=== ARESTAS / REFERENCIAS CRUZADAS ===\n";
+    const size_t edgeLimit = maxDetails ? std::min(maxDetails, edges.size()) : edges.size();
+    for (size_t i = 0; i < edgeLimit; ++i) {
+        const PpcCfgEdge& e = edges[i];
+        out << hexValue(e.sourceRva) << " --" << e.kind << "--> ";
+        if (e.targetValid) out << hexValue(e.targetRva);
+        else if (e.kind.find("unresolved") != std::string::npos ||
+                 e.kind == "return-via-LR") out << "DESTINO DINAMICO/NAO RESOLVIDO";
+        else out << "DESTINO FORA DO CFG " << hexValue(e.targetRva);
+        out << "\n";
+    }
+    if (edges.size() > edgeLimit)
+        out << "Arestas omitidas por limite de detalhes: " << (edges.size() - edgeLimit) << "\n";
+
+    out << "\n=== LIMITACOES ===\n";
+    out << "CFG estatico aproximado; destinos diretos sao mapeados somente quando "
+        << "caem em blocos identificados de secoes executaveis.\n";
+    out << "BCTR/BCTRL e retornos via LR permanecem sem destino concreto sem analise "
+        << "de registradores, CTR/LR, tabelas de saltos e fluxo de dados.\n";
+    out << "BO/BI de BC/BCLR ainda nao foram modelados integralmente; "
+        << "nenhuma instrucao foi traduzida para C++ nesta etapa.\n";
+    return out.str();
+}
+
+// ============================================================
 // DESCRICOES XEX
 // ============================================================
 
@@ -1116,6 +1410,33 @@ Java_com_fifa15_android_MainActivity_analyzePowerPcFunctions(JNIEnv* env, jobjec
     } catch (const std::exception& e) {
         result = std::string("Erro na analise de funcoes PowerPC: ") + e.what();
     } catch (...) { result = "Erro inesperado durante a analise de funcoes PowerPC."; }
+    env->ReleaseByteArrayElements(input, bytes, JNI_ABORT);
+    return env->NewStringUTF(result.c_str());
+}
+
+// ============================================================
+// JNI: GRAFO DE FLUXO DE CONTROLE POWERPC
+// ============================================================
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_fifa15_android_MainActivity_analyzePowerPcControlFlow(
+        JNIEnv* env, jobject, jbyteArray input) {
+    if (!input) return env->NewStringUTF("Erro: imagem PE nao recebida.");
+    const jsize inputSize = env->GetArrayLength(input);
+    if (inputSize <= 0 || inputSize > 128 * 1024 * 1024)
+        return env->NewStringUTF("Erro: tamanho da imagem invalido.");
+    jbyte* bytes = env->GetByteArrayElements(input, nullptr);
+    if (!bytes) return env->NewStringUTF("Erro: memoria JNI indisponivel.");
+    std::string result;
+    try {
+        std::vector<uint8_t> image(reinterpret_cast<uint8_t*>(bytes),
+                                   reinterpret_cast<uint8_t*>(bytes) + inputSize);
+        result = analyzePowerPcControlFlow(image, 3000);
+    } catch (const std::exception& e) {
+        result = std::string("Erro na analise CFG PowerPC: ") + e.what();
+    } catch (...) {
+        result = "Erro inesperado durante a analise CFG PowerPC.";
+    }
     env->ReleaseByteArrayElements(input, bytes, JNI_ABORT);
     return env->NewStringUTF(result.c_str());
 }
