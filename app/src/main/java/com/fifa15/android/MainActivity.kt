@@ -19,6 +19,7 @@ import android.graphics.drawable.GradientDrawable
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import java.io.ByteArrayOutputStream
@@ -45,9 +46,7 @@ class MainActivity : Activity() {
     // FUNÇÕES NATIVAS
 
     external fun analyzeHeader(input: ByteArray): String
-
     external fun reconstructImage(input: ByteArray): ByteArray?
-
     external fun analyzePowerPcImage(input: ByteArray): String
 
     private val prefs by lazy {
@@ -55,12 +54,19 @@ class MainActivity : Activity() {
     }
 
     private var gameFolder: Uri? = null
+    private var selectedFolderDocumentId: String? = null
+
     private var gameFilesFound = false
     private var showingFolderScreen = true
+    private var showingFileManager = false
 
     private var lastAnalyzedXex: Uri? = null
     private var exportInProgress = false
     private var powerPcAnalysisInProgress = false
+
+    // Navegação do gerenciador personalizado.
+    private val folderStack = mutableListOf<String>()
+    private val folderNameStack = mutableListOf<String>()
 
     private val gold = Color.rgb(224, 185, 91)
     private val red = Color.rgb(157, 28, 28)
@@ -74,17 +80,31 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.rgb(7, 13, 23)
 
         val saved = prefs.getString("game_folder", null)
+        val savedDocumentId = prefs.getString("game_document_id", null)
 
         if (!saved.isNullOrEmpty()) {
             try {
                 gameFolder = Uri.parse(saved)
+
+                selectedFolderDocumentId =
+                    savedDocumentId
+                        ?: DocumentsContract.getTreeDocumentId(gameFolder!!)
+
                 checkGameFiles()
+
                 showingFolderScreen = false
                 showMainScreen()
+
             } catch (_: Exception) {
                 gameFolder = null
+                selectedFolderDocumentId = null
                 gameFilesFound = false
-                prefs.edit().remove("game_folder").apply()
+
+                prefs.edit()
+                    .remove("game_folder")
+                    .remove("game_document_id")
+                    .apply()
+
                 showFolderScreen()
             }
         } else {
@@ -126,10 +146,10 @@ class MainActivity : Activity() {
         }
     }
 
-    // FUNDO DE ESTÁDIO
+    // FUNDO DE ESTÁDIO - ALTERNATIVA
 
     private class StadiumBackground(context: Context) :
-        android.view.View(context) {
+        View(context) {
 
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -265,16 +285,60 @@ class MainActivity : Activity() {
         }
     }
 
+    // FUNDO PERSONALIZADO
+
     private fun createBackground(): FrameLayout {
-        return FrameLayout(this).apply {
-            addView(
-                StadiumBackground(this@MainActivity),
+
+        val root = FrameLayout(this)
+
+        val imageId = resources.getIdentifier(
+            "fifa15_background",
+            "drawable",
+            packageName
+        )
+
+        if (imageId != 0) {
+
+            val image = ImageView(this).apply {
+                setImageResource(imageId)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                contentDescription = "Fundo FIFA 15"
+            }
+
+            root.addView(
+                image,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+
+        } else {
+
+            root.addView(
+                StadiumBackground(this),
                 FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             )
         }
+
+        // Escurece levemente o fundo para melhorar a leitura.
+        val overlay = View(this).apply {
+            setBackgroundColor(Color.argb(75, 0, 0, 0))
+            isClickable = false
+        }
+
+        root.addView(
+            overlay,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        return root
     }
 
     // BOTÕES
@@ -318,6 +382,7 @@ class MainActivity : Activity() {
     private fun showMainScreen() {
 
         showingFolderScreen = false
+        showingFileManager = false
 
         val background = createBackground()
         val scroll = ScrollView(this)
@@ -402,7 +467,13 @@ class MainActivity : Activity() {
                 }
 
                 3 -> {
-                    { showFolderScreen() }
+                    {
+                        if (gameFolder != null) {
+                            openFileManager()
+                        } else {
+                            showFolderScreen()
+                        }
+                    }
                 }
 
                 else -> {
@@ -492,6 +563,7 @@ class MainActivity : Activity() {
     private fun showFolderScreen() {
 
         showingFolderScreen = true
+        showingFileManager = false
 
         val background = createBackground()
 
@@ -577,7 +649,7 @@ class MainActivity : Activity() {
         setContentView(background)
     }
 
-    // SELEÇÃO DA PASTA
+    // SELETOR DE PERMISSÃO DO ANDROID
 
     private fun selectGameFolder() {
 
@@ -592,6 +664,515 @@ class MainActivity : Activity() {
         }
 
         startActivityForResult(intent, REQUEST_SELECT_FOLDER)
+    }
+
+    // GERENCIADOR DE ARQUIVOS PERSONALIZADO
+
+    private fun openFileManager() {
+
+        val treeUri = gameFolder
+
+        if (treeUri == null) {
+            showFolderScreen()
+            return
+        }
+
+        try {
+            val startId = selectedFolderDocumentId
+                ?: DocumentsContract.getTreeDocumentId(treeUri)
+
+            folderStack.clear()
+            folderNameStack.clear()
+
+            folderStack.add(startId)
+            folderNameStack.add("Pasta selecionada")
+
+            showingFolderScreen = false
+            showingFileManager = true
+
+            showFileManagerScreen()
+
+        } catch (e: Exception) {
+            showMessage(
+                "Gerenciador de arquivos",
+                e.message ?: "Não foi possível abrir a pasta."
+            )
+        }
+    }
+
+    private fun showFileManagerScreen() {
+
+        val treeUri = gameFolder ?: run {
+            showFolderScreen()
+            return
+        }
+
+        if (folderStack.isEmpty()) {
+            folderStack.add(
+                DocumentsContract.getTreeDocumentId(treeUri)
+            )
+            folderNameStack.add("Armazenamento")
+        }
+
+        showingFolderScreen = false
+        showingFileManager = true
+
+        val currentId = folderStack.last()
+        val currentName = folderNameStack.last()
+
+        val background = createBackground()
+
+        val main = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(8), dp(12), dp(10))
+            this.background = panel(
+                Color.argb(235, 12, 20, 29),
+                12,
+                gold
+            )
+        }
+
+        header.addView(
+            makeText(
+                "EA SPORTS  FIFA 15",
+                22f,
+                gold,
+                true
+            )
+        )
+
+        header.addView(
+            makeText(
+                "GERENCIADOR DE ARQUIVOS",
+                15f,
+                Color.WHITE,
+                true
+            )
+        )
+
+        header.addView(
+            makeText(
+                "Local: $currentName",
+                13f,
+                Color.LTGRAY
+            )
+        )
+
+        main.addView(
+            header,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, 0, 0, dp(8))
+            }
+        )
+
+        val pathPanel = TextView(this).apply {
+            text = "📁  " + folderNameStack.joinToString("  /  ")
+            textSize = 12f
+            setTextColor(gold)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            this.background = panel(
+                Color.argb(220, 15, 25, 34),
+                8,
+                gold
+            )
+        }
+
+        main.addView(
+            pathPanel,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, 0, 0, dp(8))
+            }
+        )
+
+        val listPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            this.background = panel(
+                Color.argb(225, 10, 18, 26),
+                10,
+                Color.rgb(100, 100, 100)
+            )
+        }
+
+        val listScroll = ScrollView(this).apply {
+            isFillViewport = false
+            addView(
+                listPanel,
+                ScrollView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        main.addView(
+            listScroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        try {
+
+            val childrenUri =
+                DocumentsContract.buildChildDocumentsUriUsingTree(
+                    treeUri,
+                    currentId
+                )
+
+            val entries = mutableListOf<Triple<String, String, Boolean>>()
+
+            contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    Document.COLUMN_DOCUMENT_ID,
+                    Document.COLUMN_DISPLAY_NAME,
+                    Document.COLUMN_MIME_TYPE
+                ),
+                null,
+                null,
+                "${Document.COLUMN_DISPLAY_NAME} ASC"
+            )?.use { cursor ->
+
+                val idIndex = cursor.getColumnIndex(
+                    Document.COLUMN_DOCUMENT_ID
+                )
+
+                val nameIndex = cursor.getColumnIndex(
+                    Document.COLUMN_DISPLAY_NAME
+                )
+
+                val mimeIndex = cursor.getColumnIndex(
+                    Document.COLUMN_MIME_TYPE
+                )
+
+                while (cursor.moveToNext()) {
+
+                    if (idIndex < 0 || nameIndex < 0) {
+                        continue
+                    }
+
+                    val id = cursor.getString(idIndex)
+                    val name = cursor.getString(nameIndex)
+
+                    val mime = if (mimeIndex >= 0) {
+                        cursor.getString(mimeIndex)
+                    } else {
+                        null
+                    }
+
+                    val isDirectory =
+                        mime == Document.MIME_TYPE_DIR
+
+                    entries.add(
+                        Triple(id, name, isDirectory)
+                    )
+                }
+            }
+
+            if (entries.isEmpty()) {
+
+                listPanel.addView(
+                    makeText(
+                        "Esta pasta está vazia.",
+                        15f,
+                        Color.LTGRAY
+                    )
+                )
+
+            } else {
+
+                for ((documentId, name, isDirectory) in entries) {
+
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(10), dp(10), dp(10), dp(10))
+
+                        this.background = panel(
+                            if (name.equals("default.xex", true)) {
+                                Color.argb(210, 70, 45, 20)
+                            } else {
+                                Color.argb(190, 25, 35, 44)
+                            },
+                            7,
+                            if (name.equals("default.xex", true)) {
+                                gold
+                            } else {
+                                Color.rgb(70, 80, 90)
+                            }
+                        )
+
+                        isClickable = true
+                        isFocusable = true
+                    }
+
+                    val icon = makeText(
+                        if (isDirectory) "📁" else "📄",
+                        23f,
+                        gold
+                    )
+
+                    row.addView(
+                        icon,
+                        LinearLayout.LayoutParams(
+                            dp(42),
+                            dp(38)
+                        )
+                    )
+
+                    val details = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+
+                    details.addView(
+                        makeText(
+                            name,
+                            15f,
+                            if (name.equals("default.xex", true)) {
+                                gold
+                            } else {
+                                Color.WHITE
+                            },
+                            true
+                        ).apply {
+                            gravity = Gravity.START
+                        }
+                    )
+
+                    details.addView(
+                        makeText(
+                            if (isDirectory) "Pasta" else "Arquivo",
+                            11f,
+                            Color.LTGRAY
+                        ).apply {
+                            gravity = Gravity.START
+                        }
+                    )
+
+                    row.addView(
+                        details,
+                        LinearLayout.LayoutParams(
+                            0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            1f
+                        )
+                    )
+
+                    row.setOnClickListener {
+
+                        if (isDirectory) {
+
+                            folderStack.add(documentId)
+                            folderNameStack.add(name)
+
+                            showFileManagerScreen()
+
+                        } else {
+
+                            if (name.equals(
+                                    "default.xex",
+                                    ignoreCase = true
+                                )
+                            ) {
+                                Toast.makeText(
+                                    this,
+                                    "default.xex encontrado nesta pasta.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    this,
+                                    name,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+
+                    listPanel.addView(
+                        row,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply {
+                            setMargins(0, 0, 0, dp(5))
+                        }
+                    )
+                }
+            }
+
+        } catch (e: Exception) {
+
+            listPanel.addView(
+                makeText(
+                    "Não foi possível listar esta pasta.\n\n" +
+                        (e.message ?: "Erro de leitura."),
+                    13f,
+                    Color.RED
+                )
+            )
+        }
+
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, 0)
+        }
+
+        val backButton = makeButton(
+            "VOLTAR",
+            "Pasta anterior",
+            Color.rgb(35, 43, 51)
+        ) {
+            navigateFileManagerBack()
+        }
+
+        val selectButton = makeButton(
+            "SELECIONAR PASTA",
+            "Usar esta pasta",
+            red
+        ) {
+            selectCurrentGameFolder()
+        }
+
+        val cancelButton = makeButton(
+            "CANCELAR",
+            "Fechar",
+            Color.rgb(35, 43, 51)
+        ) {
+            showingFileManager = false
+
+            if (gameFolder != null) {
+                showMainScreen()
+            } else {
+                showFolderScreen()
+            }
+        }
+
+        buttons.addView(
+            backButton,
+            LinearLayout.LayoutParams(
+                0,
+                dp(65),
+                1f
+            ).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            }
+        )
+
+        buttons.addView(
+            selectButton,
+            LinearLayout.LayoutParams(
+                0,
+                dp(65),
+                1.4f
+            ).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            }
+        )
+
+        buttons.addView(
+            cancelButton,
+            LinearLayout.LayoutParams(
+                0,
+                dp(65),
+                1f
+            ).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            }
+        )
+
+        main.addView(
+            buttons,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        background.addView(
+            main,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        setContentView(background)
+    }
+
+    private fun navigateFileManagerBack() {
+
+        if (folderStack.size > 1) {
+            folderStack.removeAt(folderStack.lastIndex)
+            folderNameStack.removeAt(folderNameStack.lastIndex)
+            showFileManagerScreen()
+        } else {
+            showingFileManager = false
+
+            if (gameFolder != null) {
+                showMainScreen()
+            } else {
+                showFolderScreen()
+            }
+        }
+    }
+
+    private fun selectCurrentGameFolder() {
+
+        if (folderStack.isEmpty()) {
+            showMessage(
+                "Seleção",
+                "Nenhuma pasta está selecionada."
+            )
+            return
+        }
+
+        val selectedId = folderStack.last()
+
+        selectedFolderDocumentId = selectedId
+
+        prefs.edit()
+            .putString("game_document_id", selectedId)
+            .apply()
+
+        try {
+            checkGameFiles()
+        } catch (_: Exception) {
+            gameFilesFound = false
+        }
+
+        showingFileManager = false
+        showingFolderScreen = false
+
+        showMainScreen()
+
+        Toast.makeText(
+            this,
+            if (gameFilesFound) {
+                "Pasta do FIFA 15 selecionada!"
+            } else {
+                "Pasta selecionada. Verifique os arquivos do jogo."
+            },
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     // SELEÇÃO DO LOCAL PARA EXPORTAR
@@ -659,17 +1240,23 @@ class MainActivity : Activity() {
 
                     gameFolder = uri
 
+                    val rootId =
+                        DocumentsContract.getTreeDocumentId(uri)
+
+                    selectedFolderDocumentId = rootId
+
                     prefs.edit()
                         .putString("game_folder", uri.toString())
+                        .putString("game_document_id", rootId)
                         .apply()
 
-                    try {
-                        checkGameFiles()
-                    } catch (_: Exception) {
-                        gameFilesFound = false
-                    }
+                    folderStack.clear()
+                    folderNameStack.clear()
 
-                    showMainScreen()
+                    folderStack.add(rootId)
+                    folderNameStack.add("Armazenamento")
+
+                    openFileManager()
                 }
 
                 REQUEST_EXPORT_PE -> {
@@ -685,14 +1272,22 @@ class MainActivity : Activity() {
         }
     }
 
+    // CONSULTAR DOCUMENTOS DA PASTA SELECIONADA
+
+    private fun getSelectedFolderId(): String? {
+
+        val treeUri = gameFolder ?: return null
+
+        return selectedFolderDocumentId
+            ?: DocumentsContract.getTreeDocumentId(treeUri)
+    }
+
     // VERIFICAÇÃO DOS ARQUIVOS
 
     private fun checkGameFiles() {
 
         val uri = gameFolder ?: return
-
-        val documentId =
-            DocumentsContract.getTreeDocumentId(uri)
+        val documentId = getSelectedFolderId() ?: return
 
         val childrenUri =
             DocumentsContract.buildChildDocumentsUriUsingTree(
@@ -726,17 +1321,18 @@ class MainActivity : Activity() {
                 found.any { it.equals("data", true) }
     }
 
-    // LOCALIZAR DEFAULT.XEX
+    // LOCALIZAR DEFAULT.XEX NA PASTA SELECIONADA
 
     private fun findDefaultXex(treeUri: Uri): Uri? {
 
-        val treeDocumentId =
-            DocumentsContract.getTreeDocumentId(treeUri)
+        val documentId =
+            selectedFolderDocumentId
+                ?: DocumentsContract.getTreeDocumentId(treeUri)
 
         val childrenUri =
             DocumentsContract.buildChildDocumentsUriUsingTree(
                 treeUri,
-                treeDocumentId
+                documentId
             )
 
         var xexUri: Uri? = null
@@ -768,12 +1364,13 @@ class MainActivity : Activity() {
 
                     if (name.equals("default.xex", ignoreCase = true)) {
 
-                        val documentId = cursor.getString(idIndex)
+                        val childDocumentId =
+                            cursor.getString(idIndex)
 
                         xexUri =
                             DocumentsContract.buildDocumentUriUsingTree(
                                 treeUri,
-                                documentId
+                                childDocumentId
                             )
 
                         break
@@ -1470,6 +2067,11 @@ class MainActivity : Activity() {
 
     @Deprecated("Compatibilidade Android")
     override fun onBackPressed() {
+
+        if (showingFileManager) {
+            navigateFileManagerBack()
+            return
+        }
 
         if (showingFolderScreen) {
             finish()
