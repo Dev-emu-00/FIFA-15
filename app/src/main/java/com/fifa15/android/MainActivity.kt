@@ -424,7 +424,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(12), dp(10), dp(12))
 
-            background = panel(color, 12, gold)
+            setBackground(panel(color, 12, gold))
 
             isClickable = true
             isFocusable = true
@@ -589,10 +589,12 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(gold)
 
-            background = panel(
-                Color.argb(190, 10, 19, 27),
-                10,
-                gold
+            setBackground(
+                panel(
+                    Color.argb(190, 10, 19, 27),
+                    10,
+                    gold
+                )
             )
 
             setPadding(dp(12), dp(15), dp(12), dp(15))
@@ -643,10 +645,12 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(dp(18), dp(20), dp(18), dp(20))
 
-            background = panel(
-                Color.argb(235, 15, 25, 34),
-                18,
-                gold
+            setBackground(
+                panel(
+                    Color.argb(235, 15, 25, 34),
+                    18,
+                    gold
+                )
             )
         }
 
@@ -790,10 +794,12 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(8), dp(12), dp(10))
 
-            background = panel(
-                Color.argb(235, 12, 20, 29),
-                12,
-                gold
+            setBackground(
+                panel(
+                    Color.argb(235, 12, 20, 29),
+                    12,
+                    gold
+                )
             )
         }
 
@@ -840,10 +846,12 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(9), dp(10), dp(9))
 
-            background = panel(
-                Color.argb(220, 15, 25, 34),
-                8,
-                gold
+            setBackground(
+                panel(
+                    Color.argb(220, 15, 25, 34),
+                    8,
+                    gold
+                )
             )
         }
 
@@ -861,10 +869,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
 
-            background = panel(
-                Color.argb(225, 10, 18, 26),
-                10,
-                Color.rgb(100, 100, 100)
+            setBackground(
+                panel(
+                    Color.argb(225, 10, 18, 26),
+                    10,
+                    Color.rgb(100, 100, 100)
+                )
             )
         }
 
@@ -925,18 +935,20 @@ class MainActivity : Activity() {
                         gravity = Gravity.CENTER_VERTICAL
                         setPadding(dp(10), dp(10), dp(10), dp(10))
 
-                        background = panel(
-                            if (file.name.equals("default.xex", true)) {
-                                Color.argb(210, 70, 45, 20)
-                            } else {
-                                Color.argb(190, 25, 35, 44)
-                            },
-                            7,
-                            if (file.name.equals("default.xex", true)) {
-                                gold
-                            } else {
-                                Color.rgb(70, 80, 90)
-                            }
+                        setBackground(
+                            panel(
+                                if (file.name.equals("default.xex", true)) {
+                                    Color.argb(210, 70, 45, 20)
+                                } else {
+                                    Color.argb(190, 25, 35, 44)
+                                },
+                                7,
+                                if (file.name.equals("default.xex", true)) {
+                                    gold
+                                } else {
+                                    Color.rgb(70, 80, 90)
+                                }
+                            )
                         )
 
                         isClickable = true
