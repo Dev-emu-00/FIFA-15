@@ -1,0 +1,178 @@
+name: FIFA 15 - Advanced PowerPC Analysis
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/fifa15-advanced-analysis.yml"
+      - "ppc_advanced_scanner.cpp"
+      - "ppc_advanced_analysis.h"
+      - "scanner.cpp"
+      - "app/src/main/cpp/native-lib.cpp"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fifa15-advanced-analysis-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  advanced-analysis:
+    name: Reconstruct and analyze FIFA 15 PowerPC
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y git g++ default-jdk-headless gh
+          git --version
+          g++ --version
+          git config --global init.defaultObjectFormat sha256
+
+      - name: Clone FIFA 15 repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          git clone \
+            --branch main \
+            --single-branch \
+            --depth 1 \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            fifa15-source
+
+          cd fifa15-source
+          git log -1 --oneline
+          git rev-parse --show-object-format
+
+          test -s scanner.cpp
+          test -s ppc_advanced_scanner.cpp
+          test -s ppc_advanced_analysis.h
+          test -s app/src/main/cpp/native-lib.cpp
+
+      - name: Download private FIFA 15 XEX
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p fifa15-source/private fifa15-source/output
+
+          gh release download fifa15-xex \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "default.xex" \
+            --dir fifa15-source/private
+
+          test -s fifa15-source/private/default.xex
+          ls -lh fifa15-source/private/default.xex
+
+      - name: Configure JNI headers
+        id: java
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "JNI include: $JAVA_HOME/include"
+
+      - name: Compile existing XEX reconstruction scanner
+        working-directory: fifa15-source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          g++ -std=c++17 -O2 -Wall -Wextra \
+            -I"$JAVA_HOME/include" \
+            -I"$JAVA_HOME/include/linux" \
+            scanner.cpp -o scanner \
+            2>&1 | tee output/compile-existing-scanner.log
+
+      - name: Reconstruct XEX and generate existing reports
+        working-directory: fifa15-source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ./scanner private/default.xex \
+            2>&1 | tee output/existing-scanner.log
+
+          test -s output/default_reconstructed.exe
+          test -s output/scan.txt
+          test -s output/functions.txt
+          test -s output/control_flow.txt
+
+      - name: Compile advanced analysis engine
+        working-directory: fifa15-source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          g++ -std=c++17 -O2 -Wall -Wextra \
+            -I"$JAVA_HOME/include" \
+            -I"$JAVA_HOME/include/linux" \
+            ppc_advanced_scanner.cpp -o ppc_advanced_scanner \
+            2>&1 | tee output/compile-advanced-scanner.log
+
+      - name: Run all advanced analyses
+        working-directory: fifa15-source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ./ppc_advanced_scanner \
+            output/default_reconstructed.exe \
+            output/advanced \
+            2>&1 | tee output/advanced-execution.log
+
+      - name: Validate advanced reports
+        working-directory: fifa15-source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          required=(
+            00_overview.txt
+            01_sections.txt
+            02_opcode_histogram.csv
+            03_extended_opcode_histogram.csv
+            04_control_transfers.csv
+            05_register_microanalysis.csv
+            06_ctr_dataflow.csv
+            07_switch_candidates.csv
+            08_function_candidates.csv
+            09_memory_accesses.csv
+            10_data_strings.csv
+            11_pe_data_directories.csv
+            12_base_relocations.csv
+            13_instruction_coverage.txt
+            14_micro_windows.txt
+            99_manifest.txt
+          )
+
+          for name in "${required[@]}"; do
+            if [[ ! -s "output/advanced/$name" ]]; then
+              echo "[ERRO] Relatorio ausente ou vazio: $name"
+              exit 1
+            fi
+            echo "[OK] $name"
+          done
+
+          echo
+          echo "Resumo dos arquivos:"
+          du -h output/advanced/*
+          echo
+          echo "Todos os relatorios obrigatorios foram gerados."
+
+      - name: Upload complete analysis
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FIFA-15-Advanced-PowerPC-Analysis
+          path: |
+            fifa15-source/output/
+          if-no-files-found: warn
+          retention-days: 14
