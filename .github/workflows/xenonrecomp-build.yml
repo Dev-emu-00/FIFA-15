@@ -1,0 +1,82 @@
+name: XenonRecomp Toolchain Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/xenonrecomp-build.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xenonrecomp-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-xenonrecomp:
+    name: Build XenonAnalyse and XenonRecomp
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout FIFA 15 repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 cmake ninja-build git
+
+      - name: Verify toolchain
+        run: |
+          clang++-18 --version
+          cmake --version
+          ninja --version
+
+      - name: Clone XenonRecomp with submodules
+        run: |
+          mkdir -p external
+          git clone --depth 1 --recurse-submodules https://github.com/hedge-dev/XenonRecomp.git external/XenonRecomp
+          git -C external/XenonRecomp submodule status --recursive
+
+      - name: Configure XenonRecomp
+        run: |
+          cmake -S external/XenonRecomp -B external/XenonRecomp/build \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_LINKER=lld-18 \
+            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${GITHUB_WORKSPACE}/external/XenonRecomp/build/bin"
+
+      - name: Build XenonAnalyse and XenonRecomp
+        run: |
+          cmake --build external/XenonRecomp/build \
+            --target XenonAnalyse XenonRecomp \
+            --parallel 2
+
+      - name: Verify generated executables
+        run: |
+          test -x external/XenonRecomp/build/bin/XenonAnalyse
+          test -x external/XenonRecomp/build/bin/XenonRecomp
+          external/XenonRecomp/build/bin/XenonAnalyse 2>&1 | tee xenonanalyse-help.log || true
+          external/XenonRecomp/build/bin/XenonRecomp 2>&1 | tee xenonrecomp-help.log || true
+          echo "XenonAnalyse and XenonRecomp executables were built."
+          ls -lh external/XenonRecomp/build/bin/
+
+      - name: Upload XenonRecomp tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: XenonRecomp-Linux-x86_64
+          path: |
+            external/XenonRecomp/build/bin/XenonAnalyse
+            external/XenonRecomp/build/bin/XenonRecomp
+            xenonanalyse-help.log
+            xenonrecomp-help.log
+          if-no-files-found: error
+          retention-days: 14
