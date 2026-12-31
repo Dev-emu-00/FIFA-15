@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/fifa15-ppc-scan.yml"
       - "scanner.cpp"
+      - "ppc_advanced_analysis.h"
       - "app/src/main/cpp/native-lib.cpp"
 
 permissions:
@@ -20,7 +21,7 @@ jobs:
     steps:
       - name: Preparar Git e dependencias
         run: |
-          set -e
+          set -Eeuo pipefail
           sudo apt-get update
           sudo apt-get install -y git g++ default-jdk-headless gh
 
@@ -32,7 +33,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -e
+          set -Eeuo pipefail
 
           git clone \
             --branch main \
@@ -43,20 +44,19 @@ jobs:
 
           cd fifa15-source
 
-          echo "Repositorio baixado:"
           git log -1 --oneline
-
-          echo "Formato do repositorio:"
           git rev-parse --show-object-format
 
-          test -f scanner.cpp
-          test -f app/src/main/cpp/native-lib.cpp
+          test -s scanner.cpp
+          test -s ppc_advanced_analysis.h
+          test -s app/src/main/cpp/native-lib.cpp
 
       - name: Baixar XEX da Release privada
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -e
+          set -Eeuo pipefail
+
           mkdir -p fifa15-source/private fifa15-source/output
 
           gh release download fifa15-xex \
@@ -67,44 +67,84 @@ jobs:
           test -s fifa15-source/private/default.xex
           ls -lh fifa15-source/private/default.xex
 
-      - name: Compilar scanner permanente
+      - name: Compilar scanner com diagnosticos
         working-directory: fifa15-source
         run: |
-          set -e
+          set -Eeuo pipefail
+
+          mkdir -p output
 
           JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 
           echo "JAVA_HOME=$JAVA_HOME"
+          echo "Compilando scanner.cpp..."
 
           g++ -std=c++17 -O2 -Wall -Wextra \
             -I"$JAVA_HOME/include" \
             -I"$JAVA_HOME/include/linux" \
-            scanner.cpp -o scanner
+            scanner.cpp \
+            -o scanner \
+            2>&1 | tee output/compile.log
 
-      - name: Executar scanner
+          test -x scanner
+
+          echo "Compilacao concluida."
+
+      - name: Executar scanner com diagnosticos
         working-directory: fifa15-source
         run: |
-          set -e
+          set -Eeuo pipefail
+
+          echo "Iniciando analise do FIFA 15..."
 
           ./scanner private/default.xex \
             2>&1 | tee output/execution.log
 
+          echo "Execucao concluida."
+
       - name: Verificar relatorios
         working-directory: fifa15-source
         run: |
-          set -e
+          set -Eeuo pipefail
 
-          test -s output/default_reconstructed.exe
-          test -s output/scan.txt
-          test -s output/functions.txt
-          test -s output/control_flow.txt
-          test -s output/basic_blocks.txt
-          test -s output/cross_references.txt
-          test -s output/indirect_calls.txt
-          test -s output/execution.log
+          echo "Verificando arquivos gerados..."
 
-          echo "Relatorios gerados:"
+          required_files=(
+            "default_reconstructed.exe"
+            "scan.txt"
+            "functions.txt"
+            "control_flow.txt"
+            "basic_blocks.txt"
+            "cross_references.txt"
+            "indirect_calls.txt"
+            "function_recovery.txt"
+            "function_prologues.txt"
+            "function_epilogues.txt"
+            "call_graph.txt"
+            "ctr_analysis.txt"
+            "unresolved_branches.txt"
+            "execution.log"
+          )
+
+          failed=0
+
+          for file in "${required_files[@]}"; do
+            if test -s "output/$file"; then
+              echo "[OK] $file"
+            else
+              echo "[ERRO] Arquivo ausente ou vazio: $file"
+              failed=1
+            fi
+          done
+
           ls -lh output/
+
+          if [ "$failed" -ne 0 ]; then
+            echo "Um ou mais relatorios nao foram gerados."
+            exit 1
+          fi
+
+          echo "Todos os relatorios foram gerados."
 
       - name: Salvar diagnosticos
         if: always()
