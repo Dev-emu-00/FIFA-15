@@ -493,35 +493,33 @@ static int64_t signExtendPpc(uint32_t value, unsigned int bits) {
                                   (static_cast<int64_t>(1) << bits);
     return static_cast<int64_t>(value);
 }
-static uint64_t calculatePpcBranchTarget(
-    uint32_t instruction,
-    uint32_t rva,
-    uint64_t imageBase,
-    bool conditional
-){
-    const int64_t displacement = conditional
-        ? signExtendPpc((instruction >> 2) & 0x3FFFu, 14) * 4
-        : signExtendPpc((instruction >> 2) & 0x00FFFFFFu, 24) * 4;
-
-    const uint32_t currentAddress =
-        static_cast<uint32_t>(imageBase + rva);
-
-    const uint32_t targetAddress = (instruction & 2u)
-        ? static_cast<uint32_t>(displacement)
-        : static_cast<uint32_t>(
-            currentAddress + static_cast<uint32_t>(displacement)
-        );
-
-    return static_cast<uint64_t>(targetAddress);
+static std::string formatPpcAddress(uint64_t address) {
+    std::ostringstream out;
+    out << "0x" << std::uppercase << std::hex << std::setw(8)
+        << std::setfill('0') << static_cast<uint32_t>(address);
+    return out.str();
 }
+
+// O Xbox 360 usa enderecos PowerPC de 32 bits. A soma dos desvios
+// deve preservar o wrap-around de 32 bits, inclusive em branches absolutos.
 static uint64_t calculatePpcBranchTarget(uint32_t instruction, uint32_t rva,
                                          uint64_t imageBase, bool conditional) {
-    int64_t displacement;
-    if (conditional) displacement = signExtendPpc((instruction >> 2) & 0x3FFF, 14) * 4;
-    else displacement = signExtendPpc((instruction >> 2) & 0x00FFFFFF, 24) * 4;
-    if (instruction & 2) return static_cast<uint64_t>(displacement);
-    const int64_t currentAddress = static_cast<int64_t>(imageBase) + rva;
-    return static_cast<uint64_t>(currentAddress + displacement);
+    const uint32_t encodedDisplacement = conditional
+        ? ((instruction >> 2) & 0x3FFFu)
+        : ((instruction >> 2) & 0x00FFFFFFu);
+    const unsigned int displacementBits = conditional ? 14u : 24u;
+    const int64_t signedDisplacement =
+        signExtendPpc(encodedDisplacement, displacementBits) * 4;
+    const uint32_t displacement = static_cast<uint32_t>(signedDisplacement);
+
+    if (instruction & 0x2u) {
+        // AA=1: destino absoluto, com LI/BD sign-extended e alinhado.
+        return static_cast<uint32_t>(displacement);
+    }
+
+    const uint32_t currentAddress =
+        static_cast<uint32_t>(static_cast<uint32_t>(imageBase) + rva);
+    return static_cast<uint32_t>(currentAddress + displacement);
 }
 
 static bool parsePpcPe(const std::vector<uint8_t>& image, uint64_t& imageBase,
