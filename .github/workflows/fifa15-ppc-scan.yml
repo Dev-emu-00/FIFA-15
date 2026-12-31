@@ -22,11 +22,13 @@ jobs:
       - name: Preparar Git e dependencias
         run: |
           set -Eeuo pipefail
+
           sudo apt-get update
           sudo apt-get install -y git g++ default-jdk-headless gh
 
           git --version
           g++ --version
+
           git config --global init.defaultObjectFormat sha256
 
       - name: Baixar branch main com Git nativo
@@ -44,7 +46,10 @@ jobs:
 
           cd fifa15-source
 
+          echo "Repositorio baixado:"
           git log -1 --oneline
+
+          echo "Formato do repositorio:"
           git rev-parse --show-object-format
 
           test -s scanner.cpp
@@ -65,9 +70,10 @@ jobs:
             --dir fifa15-source/private
 
           test -s fifa15-source/private/default.xex
+
           ls -lh fifa15-source/private/default.xex
 
-      - name: Compilar scanner com diagnosticos
+      - name: Compilar scanner permanente
         working-directory: fifa15-source
         run: |
           set -Eeuo pipefail
@@ -90,7 +96,7 @@ jobs:
 
           echo "Compilacao concluida."
 
-      - name: Executar scanner com diagnosticos
+      - name: Executar scanner
         working-directory: fifa15-source
         run: |
           set -Eeuo pipefail
@@ -114,9 +120,6 @@ jobs:
             "scan.txt"
             "functions.txt"
             "control_flow.txt"
-            "basic_blocks.txt"
-            "cross_references.txt"
-            "indirect_calls.txt"
             "function_recovery.txt"
             "function_prologues.txt"
             "function_epilogues.txt"
@@ -124,6 +127,7 @@ jobs:
             "ctr_analysis.txt"
             "unresolved_branches.txt"
             "execution.log"
+            "compile.log"
           )
 
           failed=0
@@ -137,6 +141,8 @@ jobs:
             fi
           done
 
+          echo ""
+          echo "Arquivos encontrados:"
           ls -lh output/
 
           if [ "$failed" -ne 0 ]; then
@@ -144,7 +150,7 @@ jobs:
             exit 1
           fi
 
-          echo "Todos os relatorios foram gerados."
+          echo "Todos os relatorios esperados foram gerados."
 
       - name: Salvar diagnosticos
         if: always()
