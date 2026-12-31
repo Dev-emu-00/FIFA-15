@@ -1,0 +1,135 @@
+name: FIFA 15 - XenonAnalyse
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/fifa15-xenon-analyse.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fifa15-xenon-analyse-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  analyse-fifa15:
+    name: Analyse FIFA 15 XEX
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout FIFA 15 repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang-18 \
+            lld-18 \
+            cmake \
+            ninja-build \
+            git \
+            gh
+
+      - name: Download FIFA 15 default.xex from private release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p private output
+
+          gh release download fifa15-xex \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "default.xex" \
+            --dir private
+
+          test -s private/default.xex
+          sha256sum private/default.xex | tee output/default_xex_sha256.txt
+          stat --printf="default.xex size: %s bytes\n" private/default.xex
+
+      - name: Clone official XenonRecomp
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --recursive --depth 1 \
+            https://github.com/hedge-dev/XenonRecomp.git \
+            external/XenonRecomp
+
+      - name: Configure XenonRecomp
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S external/XenonRecomp -B build/xenonrecomp -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18
+
+      - name: Build XenonAnalyse
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build/xenonrecomp --target XenonAnalyse --parallel 2
+
+      - name: Locate XenonAnalyse executable
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t candidates < <(
+            find build/xenonrecomp -type f -name "XenonAnalyse" -perm -111
+          )
+
+          if [ "${#candidates[@]}" -ne 1 ]; then
+            echo "Expected exactly one XenonAnalyse executable; found ${#candidates[@]}."
+            find build/xenonrecomp -type f -name "*XenonAnalyse*" -print
+            exit 1
+          fi
+
+          echo "binary=${candidates[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Run XenonAnalyse on FIFA 15
+        env:
+          XENON_ANALYSE: ${{ steps.locate.outputs.binary }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output/xenon-analyse
+
+          "$XENON_ANALYSE" \
+            private/default.xex \
+            output/xenon-analyse/jump_tables.toml \
+            2>&1 | tee output/xenon-analyse/xenon-analyse.log
+
+          if [ ! -f output/xenon-analyse/jump_tables.toml ]; then
+            echo "XenonAnalyse did not create jump_tables.toml."
+            exit 1
+          fi
+
+          if [ ! -s output/xenon-analyse/jump_tables.toml ]; then
+            echo "WARNING: jump_tables.toml is empty. This can mean no patterns were detected."
+          else
+            echo "Generated jump table report:"
+            sed -n '1,160p' output/xenon-analyse/jump_tables.toml
+          fi
+
+      - name: Upload XenonAnalyse results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FIFA-15-XenonAnalyse
+          path: |
+            output/xenon-analyse/
+            output/default_xex_sha256.txt
+          if-no-files-found: warn
+          retention-days: 14
