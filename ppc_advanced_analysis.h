@@ -321,6 +321,13 @@ static std::string callGraphReport(const std::vector<Instruction>& instructions,
     return o.str();
 }
 
+static bool isAnyControlTransfer(uint32_t w) {
+    const uint32_t op = w >> 26;
+    if (op == 16 || op == 18) return true;
+    return isPpcBctr(w) || isPpcBctrl(w) ||
+           isPpcBclr(w) || isPpcBclrl(w) || isPpcBlr(w);
+}
+
 static std::string ctrReport(const std::vector<Instruction>& instructions) {
     std::ostringstream o;
     uint64_t mtctr = 0, bctr = 0, bctrl = 0, pairs = 0;
@@ -336,18 +343,20 @@ static std::string ctrReport(const std::vector<Instruction>& instructions) {
         bool found = false;
         uint32_t sourceReg = 0;
         uint32_t mtRva = 0;
-        // MTCTR XO form: RS is bits 21..25. Search at most 8 instructions
-        // backwards, stopping at a control transfer or section-sized gap.
-        const uint32_t wanted = (w >> 21) & 31u;
+        // MTCTR XO form: RS is bits 21..25. BCTR/BCTRL nao codifica
+        // o GPR de origem, portanto nao existe "wanted" a comparar no branch.
+        // Procuramos apenas o MTCTR mais proximo na janela, sem atravessar
+        // outra transferencia de controle. Isso e uma associacao local,
+        // nao uma prova de que o valor ainda esteja intacto no CTR.
         const size_t begin = i > 8 ? i - 8 : 0;
         for (size_t j = i; j-- > begin;) {
             if (instructions[j + 1].rva - instructions[j].rva != 4) break;
             const uint32_t prev = instructions[j].word;
-            if (ppcIsControlTransfer(prev)) break;
+            if (isAnyControlTransfer(prev)) break;
             if (isPpcMtctr(prev)) {
                 sourceReg = (prev >> 21) & 31u;
                 mtRva = instructions[j].rva;
-                found = (sourceReg == wanted);
+                found = true;
                 break;
             }
         }
