@@ -1,0 +1,56 @@
+name: FIFA 15 - XenonAnalyse
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyse:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Baixar repositorio
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Verificar XEX original
+        run: |
+          test -s private/default.xex
+          ls -lh private/default.xex
+
+      - name: Baixar XenonRecomp
+        run: |
+          git clone --recursive \
+            https://github.com/hedge-dev/XenonRecomp.git \
+            external/XenonRecomp
+
+      - name: Localizar XenonAnalyse
+        run: |
+          find . -type f -name XenonAnalyse -executable
+
+      - name: Executar XenonAnalyse
+        run: |
+          mkdir -p output
+
+          ANALYSER=$(find external -type f \
+            -name XenonAnalyse -executable | head -n 1)
+
+          test -n "$ANALYSER"
+
+          "$ANALYSER" \
+            private/default.xex \
+            output/fifa15_jump_tables.toml
+
+          test -f output/fifa15_jump_tables.toml
+
+          cat output/fifa15_jump_tables.toml
+
+      - name: Salvar resultado
+        uses: actions/upload-artifact@v4
+        with:
+          name: FIFA-15-Jump-Tables
+          path: output/fifa15_jump_tables.toml
+          if-no-files-found: error
