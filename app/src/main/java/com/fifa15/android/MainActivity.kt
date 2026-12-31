@@ -64,7 +64,8 @@ class MainActivity : Activity() {
     private var exportInProgress = false
     private var powerPcAnalysisInProgress = false
 
-    // Navegação do gerenciador personalizado.
+    // NAVEGAÇÃO DO GERENCIADOR
+
     private val folderStack = mutableListOf<String>()
     private val folderNameStack = mutableListOf<String>()
 
@@ -324,7 +325,6 @@ class MainActivity : Activity() {
             )
         }
 
-        // Escurece levemente o fundo para melhorar a leitura.
         val overlay = View(this).apply {
             setBackgroundColor(Color.argb(75, 0, 0, 0))
             isClickable = false
@@ -807,11 +807,15 @@ class MainActivity : Activity() {
             )
         }
 
+        // CORREÇÃO: ViewGroup.LayoutParams no lugar de ScrollView.LayoutParams.
+
         val listScroll = ScrollView(this).apply {
             isFillViewport = false
+            isVerticalScrollBarEnabled = true
+
             addView(
                 listPanel,
-                ScrollView.LayoutParams(
+                ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
