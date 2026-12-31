@@ -26,15 +26,33 @@ jobs:
     timeout-minutes: 90
 
     steps:
+      # =====================================================
+      # 1. INSTALAR DEPENDENCIAS
+      # =====================================================
+
       - name: Install dependencies
         shell: bash
         run: |
           set -Eeuo pipefail
+
           sudo apt-get update
-          sudo apt-get install -y git g++ default-jdk-headless gh
+          sudo apt-get install -y \
+            git \
+            g++ \
+            default-jdk-headless \
+            gh
+
+          echo "Git:"
           git --version
+
+          echo "G++:"
           g++ --version
+
           git config --global init.defaultObjectFormat sha256
+
+      # =====================================================
+      # 2. CLONAR REPOSITORIO
+      # =====================================================
 
       - name: Clone FIFA 15 repository
         shell: bash
@@ -42,6 +60,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -Eeuo pipefail
+
+          echo "Clonando repositorio FIFA 15..."
+
           git clone \
             --branch main \
             --single-branch \
@@ -50,13 +71,54 @@ jobs:
             fifa15-source
 
           cd fifa15-source
+
+          echo
+          echo "Commit utilizado:"
           git log -1 --oneline
+
+          echo
+          echo "Formato Git:"
           git rev-parse --show-object-format
 
-          test -s scanner.cpp
-          test -s ppc_advanced_scanner.cpp
-          test -s ppc_advanced_analysis.h
-          test -s app/src/main/cpp/native-lib.cpp
+          echo
+          echo "Verificando arquivos necessários..."
+
+          required_files=(
+            "scanner.cpp"
+            "ppc_advanced_scanner.cpp"
+            "ppc_advanced_analysis.h"
+            "app/src/main/cpp/native-lib.cpp"
+          )
+
+          failed=0
+
+          for file in "${required_files[@]}"; do
+            if [[ -s "$file" ]]; then
+              echo "[OK] $file ($(stat -c%s "$file") bytes)"
+            else
+              echo "[ERRO] Arquivo ausente ou vazio: $file"
+              failed=1
+            fi
+          done
+
+          echo
+          echo "Estrutura dos arquivos principais:"
+
+          find . -maxdepth 4 -type f \
+            \( -name "*.cpp" -o -name "*.h" \) \
+            -print | sort | head -200
+
+          if [[ "$failed" -ne 0 ]]; then
+            echo "::error::Um ou mais arquivos necessários não foram encontrados."
+            exit 1
+          fi
+
+          echo
+          echo "Todos os arquivos necessários foram encontrados."
+
+      # =====================================================
+      # 3. BAIXAR EXECUTAVEL XEX
+      # =====================================================
 
       - name: Download private FIFA 15 XEX
         shell: bash
@@ -64,69 +126,198 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -Eeuo pipefail
-          mkdir -p fifa15-source/private fifa15-source/output
+
+          mkdir -p \
+            fifa15-source/private \
+            fifa15-source/output
+
+          echo "Procurando release fifa15-xex..."
+
+          gh release view fifa15-xex \
+            --repo "$GITHUB_REPOSITORY"
+
+          echo
+          echo "Baixando default.xex..."
 
           gh release download fifa15-xex \
             --repo "$GITHUB_REPOSITORY" \
             --pattern "default.xex" \
             --dir fifa15-source/private
 
-          test -s fifa15-source/private/default.xex
+          if [[ ! -s fifa15-source/private/default.xex ]]; then
+            echo "::error::default.xex não foi baixado ou está vazio."
+            exit 1
+          fi
+
+          echo
+          echo "Arquivo XEX encontrado:"
           ls -lh fifa15-source/private/default.xex
 
+          echo
+          echo "SHA-256 do XEX:"
+          sha256sum fifa15-source/private/default.xex \
+            | tee fifa15-source/output/default_xex_sha256.txt
+
+      # =====================================================
+      # 4. CONFIGURAR JNI
+      # =====================================================
+
       - name: Configure JNI headers
-        id: java
         shell: bash
         run: |
           set -Eeuo pipefail
+
           JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+
+          if [[ ! -d "$JAVA_HOME/include" ]]; then
+            echo "::error::Diretório JNI não encontrado."
+            exit 1
+          fi
+
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+
+          echo "JAVA_HOME: $JAVA_HOME"
           echo "JNI include: $JAVA_HOME/include"
+
+      # =====================================================
+      # 5. COMPILAR SCANNER ORIGINAL
+      # =====================================================
 
       - name: Compile existing XEX reconstruction scanner
         working-directory: fifa15-source
         shell: bash
         run: |
           set -Eeuo pipefail
-          g++ -std=c++17 -O2 -Wall -Wextra \
+
+          mkdir -p output
+
+          echo "Compilando scanner.cpp..."
+
+          if ! g++ -std=c++17 -O2 -Wall -Wextra \
             -I"$JAVA_HOME/include" \
             -I"$JAVA_HOME/include/linux" \
-            scanner.cpp -o scanner \
-            2>&1 | tee output/compile-existing-scanner.log
+            scanner.cpp \
+            -o scanner \
+            2>&1 | tee output/compile-existing-scanner.log; then
+
+            echo "::error::Falha ao compilar scanner.cpp."
+            exit 1
+          fi
+
+          if [[ ! -x scanner ]]; then
+            echo "::error::Executável scanner não foi criado."
+            exit 1
+          fi
+
+          echo "Scanner original compilado com sucesso."
+
+      # =====================================================
+      # 6. RECONSTRUIR XEX E GERAR RELATORIOS ORIGINAIS
+      # =====================================================
 
       - name: Reconstruct XEX and generate existing reports
         working-directory: fifa15-source
         shell: bash
         run: |
           set -Eeuo pipefail
-          ./scanner private/default.xex \
-            2>&1 | tee output/existing-scanner.log
 
-          test -s output/default_reconstructed.exe
-          test -s output/scan.txt
-          test -s output/functions.txt
-          test -s output/control_flow.txt
+          echo "Reconstruindo imagem PE..."
+
+          if ! ./scanner private/default.xex \
+            2>&1 | tee output/existing-scanner.log; then
+
+            echo "::error::Falha durante a reconstrução do XEX."
+            exit 1
+          fi
+
+          echo
+          echo "Verificando relatórios originais..."
+
+          required=(
+            "default_reconstructed.exe"
+            "scan.txt"
+            "functions.txt"
+            "control_flow.txt"
+          )
+
+          failed=0
+
+          for name in "${required[@]}"; do
+            file="output/$name"
+
+            if [[ -s "$file" ]]; then
+              echo "[OK] $file"
+              ls -lh "$file"
+            else
+              echo "[ERRO] Arquivo ausente ou vazio: $file"
+              failed=1
+            fi
+          done
+
+          if [[ "$failed" -ne 0 ]]; then
+            echo "::error::A reconstrução não gerou todos os arquivos necessários."
+            exit 1
+          fi
+
+      # =====================================================
+      # 7. COMPILAR MOTOR AVANCADO
+      # =====================================================
 
       - name: Compile advanced analysis engine
         working-directory: fifa15-source
         shell: bash
         run: |
           set -Eeuo pipefail
-          g++ -std=c++17 -O2 -Wall -Wextra \
+
+          echo "Compilando ppc_advanced_scanner.cpp..."
+
+          if ! g++ -std=c++17 -O2 -Wall -Wextra \
             -I"$JAVA_HOME/include" \
             -I"$JAVA_HOME/include/linux" \
-            ppc_advanced_scanner.cpp -o ppc_advanced_scanner \
-            2>&1 | tee output/compile-advanced-scanner.log
+            ppc_advanced_scanner.cpp \
+            -o ppc_advanced_scanner \
+            2>&1 | tee output/compile-advanced-scanner.log; then
+
+            echo "::error::Falha ao compilar o motor de análise avançada."
+            exit 1
+          fi
+
+          if [[ ! -x ppc_advanced_scanner ]]; then
+            echo "::error::Executável avançado não foi criado."
+            exit 1
+          fi
+
+          echo "Motor de análise avançada compilado."
+
+      # =====================================================
+      # 8. EXECUTAR TODAS AS ANALISES AVANCADAS
+      # =====================================================
 
       - name: Run all advanced analyses
         working-directory: fifa15-source
         shell: bash
         run: |
           set -Eeuo pipefail
-          ./ppc_advanced_scanner \
+
+          mkdir -p output/advanced
+
+          echo "Iniciando análises PowerPC avançadas..."
+
+          if ! ./ppc_advanced_scanner \
             output/default_reconstructed.exe \
             output/advanced \
-            2>&1 | tee output/advanced-execution.log
+            2>&1 | tee output/advanced-execution.log; then
+
+            echo "::error::Falha durante as análises avançadas."
+            exit 1
+          fi
+
+          echo
+          echo "Análises avançadas finalizadas."
+
+      # =====================================================
+      # 9. VALIDAR RELATORIOS
+      # =====================================================
 
       - name: Validate advanced reports
         working-directory: fifa15-source
@@ -153,19 +344,38 @@ jobs:
             99_manifest.txt
           )
 
+          echo "Validando relatórios avançados..."
+
+          failed=0
+
           for name in "${required[@]}"; do
-            if [[ ! -s "output/advanced/$name" ]]; then
-              echo "[ERRO] Relatorio ausente ou vazio: $name"
-              exit 1
+            file="output/advanced/$name"
+
+            if [[ -s "$file" ]]; then
+              echo "[OK] $name"
+            else
+              echo "[ERRO] Relatório ausente ou vazio: $name"
+              failed=1
             fi
-            echo "[OK] $name"
           done
 
           echo
-          echo "Resumo dos arquivos:"
-          du -h output/advanced/*
+          echo "Arquivos gerados:"
+
+          find output -maxdepth 2 -type f \
+            -printf '%p (%s bytes)\n' | sort
+
+          if [[ "$failed" -ne 0 ]]; then
+            echo "::error::Existem relatórios obrigatórios ausentes."
+            exit 1
+          fi
+
           echo
-          echo "Todos os relatorios obrigatorios foram gerados."
+          echo "Todos os relatórios obrigatórios foram gerados."
+
+      # =====================================================
+      # 10. SALVAR RESULTADOS E LOGS
+      # =====================================================
 
       - name: Upload complete analysis
         if: always()
