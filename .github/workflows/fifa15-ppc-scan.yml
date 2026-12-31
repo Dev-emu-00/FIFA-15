@@ -1,5 +1,7 @@
 name: FIFA 15 - PowerPC Scanner
 
+run-name: FIFA 15 PowerPC Analysis
+
 on:
   workflow_dispatch:
   push:
@@ -14,18 +16,24 @@ permissions:
 
 jobs:
   scan:
+    name: Reconstruir XEX2 e analisar PowerPC
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Preparar Git e dependencias
+      - name: Preparar ambiente
         run: |
+          set -e
+
           sudo apt-get update
           sudo apt-get install -y git g++ default-jdk-headless gh
 
-          git --version
-          git config --global init.defaultObjectFormat sha256
+          mkdir -p fifa15-source/output
+          echo "Ambiente preparado."
 
-      - name: Baixar branch main com Git nativo
+          git --version
+          g++ --version
+
+      - name: Baixar codigo fonte SHA-256
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -40,19 +48,21 @@ jobs:
 
           cd fifa15-source
 
-          echo "Repositorio baixado:"
+          echo "Commit:"
           git log -1 --oneline
 
-          echo "Formato do repositorio:"
+          echo "Formato:"
           git rev-parse --show-object-format
 
           test -f app/src/main/cpp/native-lib.cpp
 
-      - name: Baixar XEX da Release privada
+      - name: Baixar FIFA 15 XEX
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p fifa15-source/private fifa15-source/output
+          set -e
+
+          mkdir -p fifa15-source/private
 
           gh release download fifa15-xex \
             --repo "$GITHUB_REPOSITORY" \
@@ -61,9 +71,10 @@ jobs:
 
           test -s fifa15-source/private/default.xex
 
+          echo "Arquivo XEX encontrado:"
           ls -lh fifa15-source/private/default.xex
 
-      - name: Preparar scanner
+      - name: Preparar scanner C++
         working-directory: fifa15-source
         run: |
           cat > scanner.cpp <<'EOF'
@@ -92,13 +103,13 @@ jobs:
                       std::istreambuf_iterator<char>()
                   );
 
-                  std::cout << "FIFA 15 - RECONSTRUCAO E SCANNER\n";
-                  std::cout << "XEX recebido: "
+                  std::cout << "FIFA 15 - POWERPC SCANNER\n";
+                  std::cout << "Tamanho XEX: "
                             << xex.size() << " bytes\n";
 
                   if (xex.size() < 24 ||
                       readBE32(xex.data()) != 0x58455832) {
-                      std::cerr << "Arquivo XEX2 invalido.\n";
+                      std::cerr << "XEX2 invalido.\n";
                       return 3;
                   }
 
@@ -112,12 +123,13 @@ jobs:
                       readBE32(xex.data() + 20);
 
                   if (optionalCount > 8192) {
-                      std::cerr << "Cabecalhos opcionais invalidos.\n";
+                      std::cerr << "Cabecalhos invalidos.\n";
                       return 4;
                   }
 
-                  if (!isRangeValid(xex.size(), securityOffset, 0x184)) {
-                      std::cerr << "Cabecalho de seguranca incompleto.\n";
+                  if (!isRangeValid(
+                      xex.size(), securityOffset, 0x184)) {
+                      std::cerr << "Security header incompleto.\n";
                       return 5;
                   }
 
@@ -132,35 +144,42 @@ jobs:
                       readBE32(xex.data() + securityOffset + 0x180);
 
                   if (!findFileFormat(
-                      xex.data(), xex.size(), optionalCount, info)) {
+                      xex.data(),
+                      xex.size(),
+                      optionalCount,
+                      info)) {
                       std::cerr << "FILE_FORMAT nao encontrado.\n";
                       return 6;
                   }
 
                   std::cout << "Compressao: "
                             << info.compressionType << "\n";
+
                   std::cout << "Criptografia: "
                             << info.encryptionType << "\n";
-                  std::cout << "Tamanho PE esperado: "
-                            << info.imageSize << " bytes\n";
 
                   std::vector<uint8_t> reconstructed;
                   std::string error;
 
-                  std::cout << "Reconstruindo imagem XEX2...\n";
+                  std::cout << "Reconstruindo imagem...\n";
 
                   if (!reconstructBasicImage(
-                      xex.data(), xex.size(), info,
-                      reconstructed, error)) {
-                      std::cerr << "Falha na reconstrucao: "
+                      xex.data(),
+                      xex.size(),
+                      info,
+                      reconstructed,
+                      error)) {
+                      std::cerr << "Reconstrucao falhou: "
                                 << error << "\n";
                       return 7;
                   }
 
                   std::string peDetails;
 
-                  if (!validatePeImage(reconstructed, peDetails)) {
-                      std::cerr << "PE nao validado:\n"
+                  if (!validatePeImage(
+                      reconstructed,
+                      peDetails)) {
+                      std::cerr << "PE invalido:\n"
                                 << peDetails << "\n";
                       return 8;
                   }
@@ -170,47 +189,42 @@ jobs:
                       std::ios::binary
                   );
 
-                  if (!peFile) {
-                      std::cerr << "Nao foi possivel salvar o PE.\n";
-                      return 9;
-                  }
+                  if (!peFile) return 9;
 
                   peFile.write(
-                      reinterpret_cast<const char*>(reconstructed.data()),
-                      static_cast<std::streamsize>(reconstructed.size())
+                      reinterpret_cast<const char*>(
+                          reconstructed.data()),
+                      static_cast<std::streamsize>(
+                          reconstructed.size())
                   );
 
                   peFile.close();
 
-                  if (!peFile) {
-                      std::cerr << "Erro ao gravar o PE.\n";
-                      return 10;
-                  }
+                  if (!peFile) return 10;
 
-                  const std::string scan =
+                  std::cout << "Imagem PE reconstruida.\n";
+
+                  std::string scan =
                       analyzePowerPcImage(reconstructed);
 
                   std::ofstream report("output/scan.txt");
 
-                  if (!report) {
-                      std::cerr << "Nao foi possivel criar scan.txt.\n";
-                      return 11;
-                  }
+                  if (!report) return 11;
 
-                  report << peDetails << "\n" << scan;
+                  report << "FIFA 15 - ANALISE POWERPC\n";
+                  report << peDetails << "\n";
+                  report << scan;
+
                   report.close();
 
-                  if (!report) {
-                      std::cerr << "Erro ao salvar relatorio.\n";
-                      return 12;
-                  }
+                  if (!report) return 12;
 
                   std::cout << "Analise concluida.\n";
+
                   return 0;
               }
               catch (const std::exception& e) {
-                  std::cerr << "Erro inesperado: "
-                            << e.what() << "\n";
+                  std::cerr << "Erro: " << e.what() << "\n";
                   return 20;
               }
               catch (...) {
@@ -223,25 +237,34 @@ jobs:
       - name: Compilar scanner
         working-directory: fifa15-source
         run: |
+          set -e
+
           JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 
-          g++ -std=c++17 -O2 -Wall -Wextra \
+          g++ -std=c++17 -O2 \
+            -Wall -Wextra \
             -I"$JAVA_HOME/include" \
             -I"$JAVA_HOME/include/linux" \
-            scanner.cpp -o scanner
+            scanner.cpp \
+            -o scanner
 
-      - name: Executar scanner
+          echo "Scanner compilado."
+
+      - name: Executar analise
         working-directory: fifa15-source
         run: |
           set +e
+
           ./scanner private/default.xex \
             > output/execution.log 2>&1
 
-          status=$?
+          STATUS=$?
+
           cat output/execution.log
 
-          echo "Scanner exit code: $status"
-          exit "$status"
+          echo "Scanner exit code: $STATUS"
+
+          exit "$STATUS"
 
       - name: Salvar diagnosticos
         if: always()
@@ -250,3 +273,4 @@ jobs:
           name: FIFA-15-PowerPC-Scan
           path: fifa15-source/output/
           if-no-files-found: warn
+          retention-days: 7
