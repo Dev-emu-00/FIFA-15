@@ -48,6 +48,8 @@ class MainActivity : Activity() {
 
     external fun reconstructImage(input: ByteArray): ByteArray?
 
+    external fun analyzePowerPcImage(input: ByteArray): String
+
     private val prefs by lazy {
         getSharedPreferences("FIFA15", Context.MODE_PRIVATE)
     }
@@ -58,6 +60,7 @@ class MainActivity : Activity() {
 
     private var lastAnalyzedXex: Uri? = null
     private var exportInProgress = false
+    private var powerPcAnalysisInProgress = false
 
     private val gold = Color.rgb(224, 185, 91)
     private val red = Color.rgb(157, 28, 28)
@@ -917,6 +920,22 @@ class MainActivity : Activity() {
                     )
                 }
 
+            } catch (e: OutOfMemoryError) {
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+
+                    showMessage(
+                        "Memória insuficiente",
+                        "Não há memória suficiente para analisar o arquivo XEX."
+                    )
+                }
+
             } catch (e: Exception) {
 
                 runOnUiThread {
@@ -937,7 +956,7 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // JANELA DA ANÁLISE
+    // JANELA DA ANÁLISE XEX2
 
     private fun showAnalysisDialog(result: String) {
 
@@ -965,12 +984,18 @@ class MainActivity : Activity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle("Análise nativa do FIFA 15")
             .setView(scrollView)
-            .setPositiveButton("OK", null)
+            .setPositiveButton("ANALISAR POWERPC", null)
             .setNeutralButton("COPIAR TUDO", null)
             .setNegativeButton("EXPORTAR PE", null)
             .create()
 
         dialog.setOnShowListener {
+
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                ?.setOnClickListener {
+                    dialog.dismiss()
+                    analyzePowerPcExecutable()
+                }
 
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
                 ?.setOnClickListener {
@@ -1006,6 +1031,213 @@ class MainActivity : Activity() {
                 ?.setOnClickListener {
                     dialog.dismiss()
                     selectExportLocation()
+                }
+        }
+
+        dialog.show()
+    }
+
+    // ANÁLISE ESTÁTICA POWERPC
+
+    private fun analyzePowerPcExecutable() {
+
+        if (powerPcAnalysisInProgress) {
+            return
+        }
+
+        val source = lastAnalyzedXex
+
+        if (source == null) {
+            showMessage(
+                "Análise PowerPC",
+                "Primeiro analise o arquivo default.xex."
+            )
+            return
+        }
+
+        if (!nativeLibraryLoaded) {
+            showMessage(
+                "Erro",
+                "A biblioteca nativa libfifa15.so não está carregada."
+            )
+            return
+        }
+
+        powerPcAnalysisInProgress = true
+
+        val progress = AlertDialog.Builder(this)
+            .setTitle("Analisando código PowerPC")
+            .setMessage(
+                "Reconstruindo a imagem PE e examinando as instruções PowerPC.\n\n" +
+                    "Aguarde. Não feche o aplicativo."
+            )
+            .setCancelable(false)
+            .create()
+
+        progress.show()
+
+        Thread {
+
+            try {
+
+                val xexBytes = readCompleteXex(source)
+
+                val reconstructed = reconstructImage(xexBytes)
+                    ?: throw IllegalStateException(
+                        "Não foi possível reconstruir a imagem PE."
+                    )
+
+                if (reconstructed.isEmpty()) {
+                    throw IllegalStateException(
+                        "A imagem PE reconstruída está vazia."
+                    )
+                }
+
+                if (reconstructed.size.toLong() > MAX_PE_SIZE) {
+                    throw IllegalStateException(
+                        "A imagem PE ultrapassa o limite de 128 MiB."
+                    )
+                }
+
+                if (!validatePeOutput(reconstructed)) {
+                    throw IllegalStateException(
+                        "A imagem reconstruída não passou pela validação MZ/PE."
+                    )
+                }
+
+                val report = analyzePowerPcImage(reconstructed)
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+                    powerPcAnalysisInProgress = false
+
+                    showPowerPcReport(report)
+                }
+
+            } catch (e: UnsatisfiedLinkError) {
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+                    powerPcAnalysisInProgress = false
+
+                    showMessage(
+                        "Erro JNI",
+                        "A função analyzePowerPcImage ou outra função nativa não foi encontrada.\n\n" +
+                            "Verifique se o native-lib.cpp foi atualizado e recompilado.\n\n" +
+                            (e.message ?: "")
+                    )
+                }
+
+            } catch (e: OutOfMemoryError) {
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+                    powerPcAnalysisInProgress = false
+
+                    showMessage(
+                        "Memória insuficiente",
+                        "O Android não conseguiu reservar memória suficiente para analisar a imagem PowerPC."
+                    )
+                }
+
+            } catch (e: Exception) {
+
+                runOnUiThread {
+
+                    if (isFinishing || isDestroyed) {
+                        return@runOnUiThread
+                    }
+
+                    progress.dismiss()
+                    powerPcAnalysisInProgress = false
+
+                    showMessage(
+                        "Erro na análise PowerPC",
+                        e.message ?: "Não foi possível analisar as instruções PowerPC."
+                    )
+                }
+            }
+
+        }.start()
+    }
+
+    // RELATÓRIO POWERPC
+
+    private fun showPowerPcReport(result: String) {
+
+        val textView = TextView(this).apply {
+            text = result
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            gravity = Gravity.START
+            setTextIsSelectable(true)
+        }
+
+        val scrollView = ScrollView(this).apply {
+            addView(
+                textView,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+
+            setBackgroundColor(Color.rgb(24, 34, 43))
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Análise estática PowerPC")
+            .setView(scrollView)
+            .setPositiveButton("OK", null)
+            .setNeutralButton("COPIAR RELATÓRIO", null)
+            .create()
+
+        dialog.setOnShowListener {
+
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                ?.setOnClickListener {
+
+                    try {
+                        val clipboard =
+                            getSystemService(Context.CLIPBOARD_SERVICE)
+                                as ClipboardManager
+
+                        val clip = ClipData.newPlainText(
+                            "Análise PowerPC FIFA 15",
+                            result
+                        )
+
+                        clipboard.setPrimaryClip(clip)
+
+                        Toast.makeText(
+                            this,
+                            "Relatório PowerPC copiado!",
+                            Toast.LENGTH_SHORT
+                        ).show()
+
+                    } catch (e: Exception) {
+
+                        showMessage(
+                            "Erro ao copiar",
+                            e.message ?: "Não foi possível copiar o relatório."
+                        )
+                    }
                 }
         }
 
@@ -1208,8 +1440,11 @@ class MainActivity : Activity() {
                 "Arquitetura esperada: ARM64.\n\n" +
                 "Funções utilizadas:\n" +
                 "- analyzeHeader()\n" +
-                "- reconstructImage()\n\n" +
-                "Reconstrução PE: disponível quando implementada na biblioteca nativa."
+                "- reconstructImage()\n" +
+                "- analyzePowerPcImage()\n\n" +
+                "Reconstrução PE: disponível.\n" +
+                "Análise estática PowerPC: disponível quando implementada na biblioteca nativa.\n\n" +
+                "XenonRecomp e o ambiente de execução ainda precisam ser integrados."
 
         } else {
 
