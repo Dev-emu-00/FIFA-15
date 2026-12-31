@@ -1,0 +1,218 @@
+name: FIFA 15 - PowerPC Scanner
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/fifa15-ppc-scan.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Baixar XenonRecomp
+        run: |
+          git clone --recursive \
+            https://github.com/hedge-dev/XenonRecomp.git \
+            external/XenonRecomp
+
+      - name: Instalar dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build clang-18 llvm-18 lld-18 gh
+
+      - name: Baixar XEX da Release privada
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p private
+
+          gh release download fifa15-xex \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "default.xex" \
+            --dir private
+
+          test -s private/default.xex
+
+      - name: Compilar ferramentas
+        run: |
+          cmake -S external/XenonRecomp \
+            -B build/XenonRecomp \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18
+
+          cmake --build build/XenonRecomp --parallel 2
+
+      - name: Preparar scanner
+        run: |
+          mkdir -p output
+
+          cat > scanner.cpp <<'EOF'
+          #include <cstdint>
+          #include <cstdio>
+          #include <fstream>
+          #include <vector>
+          #include <iterator>
+
+          static uint32_t readBE32(const uint8_t* p) {
+              return (uint32_t(p[0]) << 24) |
+                     (uint32_t(p[1]) << 16) |
+                     (uint32_t(p[2]) << 8) |
+                     uint32_t(p[3]);
+          }
+
+          int main(int argc, char** argv) {
+              if (argc != 2) return 1;
+
+              std::ifstream f(argv[1], std::ios::binary);
+              if (!f) return 2;
+
+              std::vector<uint8_t> b(
+                  (std::istreambuf_iterator<char>(f)),
+                  std::istreambuf_iterator<char>()
+              );
+
+              if (b.size() < 0x1000 ||
+                  b[0] != 'M' || b[1] != 'Z') {
+                  std::puts("Arquivo PE invalido.");
+                  return 3;
+              }
+
+              uint32_t pe = uint32_t(b[0x3c]) |
+                            (uint32_t(b[0x3d]) << 8) |
+                            (uint32_t(b[0x3e]) << 16) |
+                            (uint32_t(b[0x3f]) << 24);
+
+              if (pe > b.size() - 24 ||
+                  b[pe] != 'P' || b[pe+1] != 'E' ||
+                  b[pe+2] != 0 || b[pe+3] != 0) {
+                  std::puts("Assinatura PE invalida.");
+                  return 4;
+              }
+
+              uint16_t sections =
+                  uint16_t(b[pe+6]) |
+                  (uint16_t(b[pe+7]) << 8);
+
+              uint16_t optionalSize =
+                  uint16_t(b[pe+20]) |
+                  (uint16_t(b[pe+21]) << 8);
+
+              size_t table = pe + 24 + optionalSize;
+
+              std::puts("FIFA 15 - POWERPC SCANNER");
+              std::printf("Arquivo: %zu bytes\n", b.size());
+              std::printf("Secoes PE: %u\n", sections);
+
+              size_t totalMTCTR = 0;
+              size_t totalBCTR = 0;
+              size_t totalBCTRL = 0;
+
+              for (uint16_t s = 0; s < sections; ++s) {
+                  size_t h = table + size_t(s) * 40;
+                  if (h > b.size() || b.size() - h < 40) break;
+
+                  char name[9] = {};
+                  for (int i = 0; i < 8; ++i)
+                      name[i] = char(b[h+i]);
+
+                  uint32_t virtualSize = readBE32(b.data()+h+8);
+                  uint32_t virtualAddress = readBE32(b.data()+h+12);
+
+                  uint32_t rawSize =
+                      uint32_t(b[h+16]) |
+                      (uint32_t(b[h+17]) << 8) |
+                      (uint32_t(b[h+18]) << 16) |
+                      (uint32_t(b[h+19]) << 24);
+
+                  uint32_t rawOffset =
+                      uint32_t(b[h+20]) |
+                      (uint32_t(b[h+21]) << 8) |
+                      (uint32_t(b[h+22]) << 16) |
+                      (uint32_t(b[h+23]) << 24);
+
+                  uint32_t flags = readBE32(b.data()+h+36);
+
+                  if (!(flags & 0x20000000)) continue;
+
+                  if (rawOffset > b.size() ||
+                      rawSize > b.size() - rawOffset) continue;
+
+                  size_t mtctr = 0, bctr = 0, bctrl = 0;
+
+                  std::printf("\nSecao executavel: %s\n", name);
+                  std::printf("RVA: 0x%08X\n", virtualAddress);
+                  std::printf("Virtual size: 0x%08X\n", virtualSize);
+                  std::printf("Raw size: 0x%08X\n", rawSize);
+
+                  for (uint32_t i = 0; i + 4 <= rawSize; i += 4) {
+                      uint32_t ins = readBE32(b.data()+rawOffset+i);
+                      uint32_t primary = ins >> 26;
+                      uint32_t xo = (ins >> 1) & 0x3ff;
+
+                      if (primary == 31 && xo == 467) {
+                          ++mtctr;
+                          if (totalMTCTR < 1000)
+                              std::printf("mtctr RVA 0x%08X\n",
+                                  virtualAddress+i);
+                      }
+
+                      if (primary == 19 && xo == 528) {
+                          uint32_t lk = ins & 1;
+                          if (lk) {
+                              ++bctrl;
+                              if (totalBCTRL < 1000)
+                                  std::printf("bctrl RVA 0x%08X\n",
+                                      virtualAddress+i);
+                          } else {
+                              ++bctr;
+                              if (totalBCTR < 1000)
+                                  std::printf("bctr RVA 0x%08X\n",
+                                      virtualAddress+i);
+                          }
+                      }
+                  }
+
+                  totalMTCTR += mtctr;
+                  totalBCTR += bctr;
+                  totalBCTRL += bctrl;
+
+                  std::printf("mtctr encontrados: %zu\n", mtctr);
+                  std::printf("bctr encontrados: %zu\n", bctr);
+                  std::printf("bctrl encontrados: %zu\n", bctrl);
+              }
+
+              std::puts("\n===== TOTAIS =====");
+              std::printf("mtctr: %zu\n", totalMTCTR);
+              std::printf("bctr: %zu\n", totalBCTR);
+              std::printf("bctrl: %zu\n", totalBCTRL);
+
+              return 0;
+          }
+          EOF
+
+      - name: Compilar scanner
+        run: |
+          clang++-18 -std=c++17 -O2 \
+            scanner.cpp -o scanner
+
+      - name: Executar scanner
+        run: |
+          ./scanner private/default.xex > output/scan.txt
+          cat output/scan.txt
+
+      - name: Salvar diagnostico
+        uses: actions/upload-artifact@v4
+        with:
+          name: FIFA-15-PowerPC-Scan
+          path: output/scan.txt
+          if-no-files-found: error
