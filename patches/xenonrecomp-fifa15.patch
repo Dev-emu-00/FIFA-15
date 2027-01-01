@@ -1,7 +1,7 @@
 diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
 --- a/XenonRecomp/recompiler.cpp
 +++ b/XenonRecomp/recompiler.cpp
-@@ -667,6 +667,16 @@
+@@ -667,9 +667,19 @@
      case PPC_INST_BDZ:
          println("\t--{}.u64;", ctr());
          println("\tif ({}.u32 == 0) goto loc_{:X};", ctr(), insn.operands[0]);
@@ -21,7 +21,7 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
          println("\t--{}.u64;", ctr());
          println("\tif ({}.u32 == 0) return;", ctr(), insn.operands[0]);
          break;
-@@ -1117,6 +1127,17 @@
+@@ -1117,6 +1127,16 @@
          println("\t{}.f64 = double({}.f32);", f(insn.operands[0]), temp());
          break;
  
@@ -38,7 +38,9 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
      case PPC_INST_LFSX:
          printSetFlushMode(false);
          print("\t{}.u32 = PPC_LOAD_U32(", temp());
-@@ -1155,6 +1176,13 @@
+         if (insn.operands[1] != 0)
+             print("{}.u32 + ", r(insn.operands[1]));
+@@ -1155,6 +1175,13 @@
          println("{});", int32_t(insn.operands[1]));
          break;
  
@@ -52,7 +54,8 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
      case PPC_INST_LHZX:
          print("\t{}.u64 = PPC_LOAD_U16(", r(insn.operands[0]));
          if (insn.operands[1] != 0)
-@@ -1620,6 +1648,19 @@
+             print("{}.u32 + ", r(insn.operands[1]));
+@@ -1620,6 +1647,16 @@
          println("{}, {}.u32);", int32_t(insn.operands[1]), temp());
          break;
  
@@ -69,7 +72,8 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
      case PPC_INST_STFSX:
          printSetFlushMode(false);
          println("\t{}.f32 = float({}.f64);", temp(), f(insn.operands[0]));
-@@ -1635,6 +1676,14 @@
+         print("{}", mmioStore() ? "\tPPC_MM_STORE_U32(" : "\tPPC_STORE_U32(");
+@@ -1635,6 +1672,13 @@
          println("{}, {}.u16);", int32_t(insn.operands[1]), r(insn.operands[0]));
          break;
  
@@ -83,7 +87,8 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
      case PPC_INST_STHBRX:
          print("{}", mmioStore() ? "\tPPC_MM_STORE_U16(" : "\tPPC_STORE_U16(");
          if (insn.operands[1] != 0)
-@@ -2620,6 +2669,13 @@
+             print("{}.u32 + ", r(insn.operands[1]));
+@@ -2620,6 +2664,14 @@
          }
          break;
  
