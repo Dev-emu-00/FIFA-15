@@ -18,13 +18,13 @@ jobs:
 
     steps:
       - name: Baixar codigo do FIFA 15
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 1
 
       - name: Baixar XenonRecomp oficial
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: hedge-dev/XenonRecomp
           ref: main
