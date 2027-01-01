@@ -1,12 +1,10 @@
 diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
 --- a/XenonRecomp/recompiler.cpp
 +++ b/XenonRecomp/recompiler.cpp
-@@ -667,6 +667,16 @@
-     case PPC_INST_BDZ:
-         println("\t--{}.u64;", ctr());
+@@ -669,6 +669,16 @@
          println("\tif ({}.u32 == 0) goto loc_{:X};", ctr(), insn.operands[0]);
          break;
-
+ 
 +    case PPC_INST_BDZF:
 +    {
 +        println("\t--{}.u64;", ctr());
@@ -20,14 +18,10 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
      case PPC_INST_BDZLR:
          println("\t--{}.u64;", ctr());
          println("\tif ({}.u32 == 0) return;", ctr(), insn.operands[0]);
-         break;
-@@ -1055,6 +1065,14 @@
-     case PPC_INST_LBZU:
-         println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
-         println("\t{}.u64 = PPC_LOAD_U8({});", r(insn.operands[0]), ea());
+@@ -1065,6 +1075,12 @@
          println("\t{}.u32 = {};", r(insn.operands[2]), ea());
          break;
-
+ 
 +    case PPC_INST_LBZUX:
 +        println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
 +        println("\t{}.u64 = PPC_LOAD_U8({});", r(insn.operands[0]), ea());
@@ -37,30 +31,17 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
      case PPC_INST_LBZX:
          print("\t{}.u64 = PPC_LOAD_U8(", r(insn.operands[0]));
          if (insn.operands[1] != 0)
-@@ -1103,6 +1121,14 @@
-     case PPC_INST_LFD:
-         printSetFlushMode(false);
-         print("\t{}.u64 = PPC_LOAD_U64(", f(insn.operands[0]));
-         if (insn.operands[2] != 0)
+@@ -1107,7 +1123,21 @@
              print("{}.u32 + ", r(insn.operands[2]));
          println("{});", int32_t(insn.operands[1]));
          break;
-
 +    case PPC_INST_LFDU:
 +        printSetFlushMode(false);
 +        println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
 +        println("\t{}.u64 = PPC_LOAD_U64({});", f(insn.operands[0]), ea());
 +        println("\t{}.u32 = {};", r(insn.operands[2]), ea());
 +        break;
-+
-     case PPC_INST_LFDX:
-         printSetFlushMode(false);
-         print("\t{}.u64 = PPC_LOAD_U64(", f(insn.operands[0]));
-         if (insn.operands[1] != 0)
-             print("{}.u32 + ", r(insn.operands[1]));
-         println("{}.u32);", r(insn.operands[2]));
-         break;
-
+ 
 +    case PPC_INST_LFDUX:
 +        printSetFlushMode(false);
 +        println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
@@ -68,16 +49,14 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
 +        println("\t{}.u32 = {};", r(insn.operands[1]), ea());
 +        break;
 +
-@@ -1119,6 +1145,14 @@
-     case PPC_INST_LFS:
++
+     case PPC_INST_LFDX:
          printSetFlushMode(false);
-         print("\t{}.u32 = PPC_LOAD_U32(", temp());
-         if (insn.operands[2] != 0)
-             print("{}.u32 + ", r(insn.operands[2]));
+         print("\t{}.u64 = PPC_LOAD_U64(", f(insn.operands[0]));
+@@ -1124,7 +1154,23 @@
          println("{});", int32_t(insn.operands[1]));
          println("\t{}.f64 = double({}.f32);", f(insn.operands[0]), temp());
          break;
-
 +    case PPC_INST_LFSU:
 +        printSetFlushMode(false);
 +        println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
@@ -85,16 +64,7 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
 +        println("\t{}.f64 = double({}.f32);", f(insn.operands[0]), temp());
 +        println("\t{}.u32 = {};", r(insn.operands[2]), ea());
 +        break;
-+
-     case PPC_INST_LFSX:
-         printSetFlushMode(false);
-         print("\t{}.u32 = PPC_LOAD_U32(", temp());
-         if (insn.operands[1] != 0)
-             print("{}.u32 + ", r(insn.operands[1]));
-         println("{}.u32);", r(insn.operands[2]));
-         println("\t{}.f64 = double({}.f32);", f(insn.operands[0]), temp());
-         break;
-
+ 
 +    case PPC_INST_LFSUX:
 +        printSetFlushMode(false);
 +        println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
@@ -103,67 +73,54 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
 +        println("\t{}.u32 = {};", r(insn.operands[1]), ea());
 +        break;
 +
-@@ -1137,6 +1171,14 @@
-     case PPC_INST_LHA:
-         print("\t{}.s64 = int16_t(PPC_LOAD_U16(", r(insn.operands[0]));
-         if (insn.operands[2] != 0)
++
+     case PPC_INST_LFSX:
+         printSetFlushMode(false);
+         print("\t{}.u32 = PPC_LOAD_U32(", temp());
+@@ -1140,7 +1186,19 @@
              print("{}.u32 + ", r(insn.operands[2]));
          println("{}));", int32_t(insn.operands[1]));
          break;
-
 +    case PPC_INST_LHAU:
 +        println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
 +        println("\t{}.s64 = int16_t(PPC_LOAD_U16({}));", r(insn.operands[0]), ea());
 +        println("\t{}.u32 = {};", r(insn.operands[2]), ea());
 +        break;
-+
-     case PPC_INST_LHAX:
-         print("\t{}.s64 = int16_t(PPC_LOAD_U16(", r(insn.operands[0]));
-         if (insn.operands[1] != 0)
-             print("{}.u32 + ", r(insn.operands[1]));
-         println("{}.u32));", r(insn.operands[2]));
-         break;
-
+ 
 +    case PPC_INST_LHAUX:
 +        println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
 +        println("\t{}.s64 = int16_t(PPC_LOAD_U16({}));", r(insn.operands[0]), ea());
 +        println("\t{}.u32 = {};", r(insn.operands[1]), ea());
 +        break;
 +
-@@ -1151,6 +1193,14 @@
-     case PPC_INST_LHZ:
-         print("\t{}.u64 = PPC_LOAD_U16(", r(insn.operands[0]));
-         if (insn.operands[2] != 0)
++
+     case PPC_INST_LHAX:
+         print("\t{}.s64 = int16_t(PPC_LOAD_U16(", r(insn.operands[0]));
+         if (insn.operands[1] != 0)
+@@ -1154,7 +1212,19 @@
              print("{}.u32 + ", r(insn.operands[2]));
          println("{});", int32_t(insn.operands[1]));
          break;
-
 +    case PPC_INST_LHZU:
 +        println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
 +        println("\t{}.u64 = PPC_LOAD_U16({});", r(insn.operands[0]), ea());
 +        println("\t{}.u32 = {};", r(insn.operands[2]), ea());
 +        break;
-+
-     case PPC_INST_LHZX:
-         print("\t{}.u64 = PPC_LOAD_U16(", r(insn.operands[0]));
-         if (insn.operands[1] != 0)
-             print("{}.u32 + ", r(insn.operands[1]));
-         println("{}.u32);", r(insn.operands[2]));
-         break;
-
+ 
 +    case PPC_INST_LHZUX:
 +        println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
 +        println("\t{}.u64 = PPC_LOAD_U16({});", r(insn.operands[0]), ea());
 +        println("\t{}.u32 = {};", r(insn.operands[1]), ea());
 +        break;
 +
-@@ -1261,6 +1311,14 @@
-     case PPC_INST_LWZU:
-         println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
-         println("\t{}.u64 = PPC_LOAD_U32({});", r(insn.operands[0]), ea());
++
+     case PPC_INST_LHZX:
+         print("\t{}.u64 = PPC_LOAD_U16(", r(insn.operands[0]));
+         if (insn.operands[1] != 0)
+@@ -1264,6 +1334,12 @@
          println("\t{}.u32 = {};", r(insn.operands[2]), ea());
          break;
-
+ 
 +    case PPC_INST_LWZUX:
 +        println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
 +        println("\t{}.u64 = PPC_LOAD_U32({});", r(insn.operands[0]), ea());
@@ -173,13 +130,10 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
      case PPC_INST_LWZX:
          print("\t{}.u64 = PPC_LOAD_U32(", r(insn.operands[0]));
          if (insn.operands[1] != 0)
-@@ -1546,6 +1604,14 @@
-     case PPC_INST_STBU:
-         println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
-         println("\tPPC_STORE_U8({}, {}.u8);", ea(), r(insn.operands[0]));
+@@ -1549,6 +1625,13 @@
          println("\t{}.u32 = {};", r(insn.operands[2]), ea());
          break;
-
+ 
 +    case PPC_INST_STBUX:
 +        println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
 +        print("{}", mmioStore() ? "\tPPC_MM_STORE_U8(" : "\tPPC_STORE_U8(");
@@ -190,13 +144,10 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
      case PPC_INST_STBX:
          print("{}", mmioStore() ? "\tPPC_MM_STORE_U8(" : "\tPPC_STORE_U8(");
          if (insn.operands[1] != 0)
-@@ -1576,6 +1642,14 @@
-     case PPC_INST_STDU:
-         println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
-         println("\tPPC_STORE_U64({}, {}.u64);", ea(), r(insn.operands[0]));
+@@ -1579,6 +1662,13 @@
          println("\t{}.u32 = {};", r(insn.operands[2]), ea());
          break;
-
+ 
 +    case PPC_INST_STDUX:
 +        println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
 +        print("{}", mmioStore() ? "\tPPC_MM_STORE_U64(" : "\tPPC_STORE_U64(");
@@ -207,15 +158,10 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
      case PPC_INST_STDX:
          print("{}", mmioStore() ? "\tPPC_MM_STORE_U64(" : "\tPPC_STORE_U64(");
          if (insn.operands[1] != 0)
-@@ -1589,6 +1663,14 @@
-     case PPC_INST_STFD:
-         printSetFlushMode(false);
-         print("{}", mmioStore() ? "\tPPC_MM_STORE_U64(" : "\tPPC_STORE_U64(");
-         if (insn.operands[2] != 0)
+@@ -1593,7 +1683,23 @@
              print("{}.u32 + ", r(insn.operands[2]));
          println("{}, {}.u64);", int32_t(insn.operands[1]), f(insn.operands[0]));
          break;
-
 +    case PPC_INST_STFDU:
 +        printSetFlushMode(false);
 +        println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
@@ -223,15 +169,7 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
 +        println("{}, {}.u64);", ea(), f(insn.operands[0]));
 +        println("\t{}.u32 = {};", r(insn.operands[2]), ea());
 +        break;
-+
-     case PPC_INST_STFDX:
-         printSetFlushMode(false);
-         print("{}", mmioStore() ? "\tPPC_MM_STORE_U64(" : "\tPPC_STORE_U64(");
-         if (insn.operands[1] != 0)
-             print("{}.u32 + ", r(insn.operands[1]));
-         println("{}.u32, {}.u64);", r(insn.operands[2]), f(insn.operands[0]));
-         break;
-
+ 
 +    case PPC_INST_STFDUX:
 +        printSetFlushMode(false);
 +        println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
@@ -240,16 +178,14 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
 +        println("\t{}.u32 = {};", r(insn.operands[1]), ea());
 +        break;
 +
-@@ -1613,6 +1703,16 @@
-     case PPC_INST_STFS:
++
+     case PPC_INST_STFDX:
          printSetFlushMode(false);
-         println("\t{}.f32 = float({}.f64);", temp(), f(insn.operands[0]));
-         print("{}", mmioStore() ? "\tPPC_MM_STORE_U32(" : "\tPPC_STORE_U32(");
-         if (insn.operands[2] != 0)
+         print("{}", mmioStore() ? "\tPPC_MM_STORE_U64(" : "\tPPC_STORE_U64(");
+@@ -1618,7 +1724,16 @@
              print("{}.u32 + ", r(insn.operands[2]));
          println("{}, {}.u32);", int32_t(insn.operands[1]), temp());
          break;
-
 +    case PPC_INST_STFSU:
 +        printSetFlushMode(false);
 +        println("\t{}.f32 = float({}.f64);", temp(), f(insn.operands[0]));
@@ -258,30 +194,30 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
 +        println("{}, {}.u32);", ea(), temp());
 +        println("\t{}.u32 = {};", r(insn.operands[2]), ea());
 +        break;
+ 
 +
-@@ -1631,6 +1731,14 @@
-     case PPC_INST_STH:
-         print("{}", mmioStore() ? "\tPPC_MM_STORE_U16(" : "\tPPC_STORE_U16(");
-         if (insn.operands[2] != 0)
+     case PPC_INST_STFSX:
+         printSetFlushMode(false);
+         println("\t{}.f32 = float({}.f64);", temp(), f(insn.operands[0]));
+@@ -1634,7 +1749,14 @@
              print("{}.u32 + ", r(insn.operands[2]));
          println("{}, {}.u16);", int32_t(insn.operands[1]), r(insn.operands[0]));
          break;
-
 +    case PPC_INST_STHU:
 +        println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
 +        print("{}", mmioStore() ? "\tPPC_MM_STORE_U16(" : "\tPPC_STORE_U16(");
 +        println("{}, {}.u16);", ea(), r(insn.operands[0]));
 +        println("\t{}.u32 = {};", r(insn.operands[2]), ea());
 +        break;
+ 
 +
-@@ -1645,6 +1753,14 @@
-     case PPC_INST_STHX:
+     case PPC_INST_STHBRX:
          print("{}", mmioStore() ? "\tPPC_MM_STORE_U16(" : "\tPPC_STORE_U16(");
          if (insn.operands[1] != 0)
+@@ -1648,7 +1770,14 @@
              print("{}.u32 + ", r(insn.operands[1]));
          println("{}.u32, {}.u16);", r(insn.operands[2]), r(insn.operands[0]));
          break;
-
 +    case PPC_INST_STHUX:
 +        println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
 +        print("{}", mmioStore() ? "\tPPC_MM_STORE_U16(" : "\tPPC_STORE_U16(");
@@ -289,11 +225,14 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
 +        println("\t{}.u32 = {};", r(insn.operands[1]), ea());
 +        break;
 +
-@@ -2622,6 +2738,14 @@
++
+     case PPC_INST_STVEHX:
+         // TODO: vectorize
+         // NOTE: accounting for the full vector reversal here
+@@ -2622,7 +2751,15 @@
      case PPC_INST_VSUBUBS:
          println("\t_mm_store_si128((__m128i*){}.u8, _mm_subs_epu8(_mm_load_si128((__m128i*){}.u8), _mm_load_si128((__m128i*){}.u8)));", v(insn.operands[0]), v(insn.operands[1]), v(insn.operands[2]));
          break;
-
 +    case PPC_INST_VSUBUBM:
 +        for (size_t i = 0; i < 16; i++)
 +            println("\t{}.u8[{}] = uint8_t({}.u8[{}] - {}.u8[{}]);",
@@ -301,4 +240,8 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
 +                v(insn.operands[1]), i,
 +                v(insn.operands[2]), i);
 +        break;
+ 
 +
+     case PPC_INST_VSUBUHM:
+         println("\t_mm_store_si128((__m128i*){}.u8, _mm_sub_epi16(_mm_load_si128((__m128i*){}.u8), _mm_load_si128((__m128i*){}.u8)));", v(insn.operands[0]), v(insn.operands[1]), v(insn.operands[2]));
+         break;
