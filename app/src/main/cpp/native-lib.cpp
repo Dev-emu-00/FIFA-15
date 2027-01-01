@@ -692,6 +692,8 @@ static bool isPpcTerminator(uint32_t ins) {
            ((ins >> 26) == 18 && (ins & 1) == 0) ||
            ((ins >> 26) == 16 && (ins & 1) == 0);
 }
+static bool ppcIsConditionalBranch(uint32_t ins);
+
 static std::string analyzePowerPcFunctions(const std::vector<uint8_t>& image,
                                            size_t maxDetails = 2000) {
     std::ostringstream out;
@@ -751,7 +753,7 @@ static std::string analyzePowerPcFunctions(const std::vector<uint8_t>& image,
             const uint32_t op = ins >> 26;
             const bool link = (ins & 1) != 0;
             const bool directUnconditional = op == 18 && !link;
-            const bool directConditional = op == 16 && !link;
+            const bool directConditional = op == 16 && !link && ppcIsConditionalBranch(ins);
             const bool directCall = op == 18 && link;
             const bool conditionalCall = op == 16 && link;
 
@@ -785,9 +787,18 @@ static std::string analyzePowerPcFunctions(const std::vector<uint8_t>& image,
                     leaders[i].insert(static_cast<uint32_t>(nextRva));
             } else if (isPpcBlr(ins) || isPpcBclr(ins) || isPpcBclrl(ins) ||
                        isPpcBctr(ins) || isPpcBctrl(ins)) {
+                const bool hasFallthrough =
+                    isPpcBclrl(ins) ||
+                    isPpcBctrl(ins) ||
+                    ((isPpcBclr(ins) || isPpcBctr(ins)) &&
+                     ppcIsConditionalBranch(ins));
                 const uint64_t nextRva = static_cast<uint64_t>(rva) + 4;
-                if (nextRva < executable[i].virtualEnd && nextRva <= UINT32_MAX)
+
+                if (hasFallthrough &&
+                    nextRva < executable[i].virtualEnd &&
+                    nextRva <= UINT32_MAX) {
                     leaders[i].insert(static_cast<uint32_t>(nextRva));
+                }
             }
         }
     }
@@ -911,15 +922,21 @@ struct PpcCfgEdge {
     uint32_t targetRva = 0;
     std::string kind;
     bool targetValid = false;
+    bool targetKnown = false;
 };
 
 static bool ppcIsConditionalBranch(uint32_t ins) {
     const uint32_t op = ins >> 26;
-    if (op == 16) return true; // BC / BCL
-    if (isPpcBclr(ins) || isPpcBclrl(ins)) {
+
+    if (op == 16 ||
+        isPpcBclr(ins) ||
+        isPpcBclrl(ins) ||
+        isPpcBctr(ins) ||
+        isPpcBctrl(ins)) {
         const uint32_t bo = (ins >> 21) & 31;
-        return bo != 20; // BO=20 representa o caso incondicional comum.
+        return (bo & 0x14u) != 0x14u;
     }
+
     return false;
 }
 
@@ -1003,17 +1020,24 @@ static std::string analyzePowerPcControlFlow(const std::vector<uint8_t>& image,
                     ++unresolvedTargets;
                 }
                 // BL/BCL retornam ao endereco seguinte; BC tambem pode seguir.
-                if (op == 16 || link) {
+                if (link || (op == 16 && ppcIsConditionalBranch(ins))) {
                     const uint64_t next = rva64 + 4;
                     if (next < executable[si].virtualEnd && next <= UINT32_MAX)
                         leaders[si].insert(static_cast<uint32_t>(next));
                 }
             } else if (ppcIsControlTransfer(ins)) {
+                const bool hasFallthrough =
+                    isPpcBctrl(ins) ||
+                    isPpcBclrl(ins) ||
+                    ((isPpcBclr(ins) || isPpcBctr(ins)) &&
+                     ppcIsConditionalBranch(ins));
                 const uint64_t next = rva64 + 4;
-                if (next < executable[si].virtualEnd && next <= UINT32_MAX &&
-                    (isPpcBctrl(ins) || isPpcBclrl(ins) ||
-                     isPpcBclr(ins) || !isPpcBlr(ins)))
+
+                if (hasFallthrough &&
+                    next < executable[si].virtualEnd &&
+                    next <= UINT32_MAX) {
                     leaders[si].insert(static_cast<uint32_t>(next));
+                }
             }
         }
     }
@@ -1064,10 +1088,14 @@ static std::string analyzePowerPcControlFlow(const std::vector<uint8_t>& image,
         PpcCfgEdge edge;
         edge.sourceRva = source;
         edge.kind = kind;
+
         if (target <= UINT32_MAX) {
+            edge.targetKnown = true;
             edge.targetRva = static_cast<uint32_t>(target);
-            edge.targetValid = blockByStart.find(edge.targetRva) != blockByStart.end();
+            edge.targetValid =
+                blockByStart.find(edge.targetRva) != blockByStart.end();
         }
+
         edges.push_back(edge);
     };
 
@@ -1093,29 +1121,43 @@ static std::string analyzePowerPcControlFlow(const std::vector<uint8_t>& image,
 
             if (op == 18 && !link) {
                 ++directBranches;
-                addEdge(block.endRva, targetSection >= 0 ? targetRva : UINT64_MAX, "branch");
+                addEdge(block.endRva, targetRva <= UINT32_MAX ? targetRva : UINT64_MAX, "branch");
             } else if (op == 18 && link) {
                 ++directCalls;
-                addEdge(block.endRva, targetSection >= 0 ? targetRva : UINT64_MAX, "call");
+                addEdge(block.endRva, targetRva <= UINT32_MAX ? targetRva : UINT64_MAX, "call");
                 if (hasNext) addEdge(block.endRva, nextRva, "fallthrough");
             } else if (op == 16 && !link) {
-                ++conditionalBranches;
-                addEdge(block.endRva, targetSection >= 0 ? targetRva : UINT64_MAX,
-                        "conditional-taken");
-                if (hasNext) addEdge(block.endRva, nextRva, "fallthrough");
+                const bool conditional = ppcIsConditionalBranch(ins);
+                if (conditional) {
+                    ++conditionalBranches;
+                    addEdge(block.endRva,
+                            targetRva <= UINT32_MAX ? targetRva : UINT64_MAX,
+                            "conditional-taken");
+                    if (hasNext) addEdge(block.endRva, nextRva, "fallthrough");
+                } else {
+                    ++directBranches;
+                    addEdge(block.endRva,
+                            targetRva <= UINT32_MAX ? targetRva : UINT64_MAX,
+                            "branch");
+                }
             } else {
                 ++directCalls;
-                addEdge(block.endRva, targetSection >= 0 ? targetRva : UINT64_MAX,
-                        "conditional-call");
+                const bool conditional = ppcIsConditionalBranch(ins);
+                addEdge(block.endRva,
+                        targetRva <= UINT32_MAX ? targetRva : UINT64_MAX,
+                        conditional ? "conditional-call" : "call");
                 if (hasNext) addEdge(block.endRva, nextRva, "fallthrough");
             }
         } else if (isPpcBctrl(ins) || isPpcBclrl(ins)) {
             ++indirectCalls;
             addEdge(block.endRva, UINT64_MAX, "indirect-call-unresolved");
+            // Instrucoes com link podem retornar ao endereco seguinte.
             if (hasNext) addEdge(block.endRva, nextRva, "fallthrough");
         } else if (isPpcBctr(ins)) {
             ++indirectBranches;
             addEdge(block.endRva, UINT64_MAX, "indirect-branch-unresolved");
+            if (ppcIsConditionalBranch(ins) && hasNext)
+                addEdge(block.endRva, nextRva, "fallthrough");
         } else if (isPpcBlr(ins) || isPpcBclr(ins)) {
             ++returns;
             addEdge(block.endRva, UINT64_MAX, "return-via-LR");
@@ -1170,10 +1212,12 @@ static std::string analyzePowerPcControlFlow(const std::vector<uint8_t>& image,
     for (size_t i = 0; i < edgeLimit; ++i) {
         const PpcCfgEdge& e = edges[i];
         out << hexValue(e.sourceRva) << " --" << e.kind << "--> ";
-        if (e.targetValid) out << hexValue(e.targetRva);
-        else if (e.kind.find("unresolved") != std::string::npos ||
-                 e.kind == "return-via-LR") out << "DESTINO DINAMICO/NAO RESOLVIDO";
-        else out << "DESTINO FORA DO CFG " << hexValue(e.targetRva);
+        if (!e.targetKnown)
+            out << "DESTINO DINAMICO/NAO RESOLVIDO";
+        else if (e.targetValid)
+            out << hexValue(e.targetRva);
+        else
+            out << "DESTINO FORA DO CFG " << hexValue(e.targetRva);
         out << "\n";
     }
     if (edges.size() > edgeLimit)
