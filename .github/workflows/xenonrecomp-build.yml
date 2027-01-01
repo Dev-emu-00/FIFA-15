@@ -7,6 +7,7 @@ on:
       - main
     paths:
       - ".github/workflows/xenonrecomp-build.yml"
+      - "config/fifa15.toml"
 
 permissions:
   contents: read
@@ -16,6 +17,12 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
+      - name: Baixar codigo do FIFA 15
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
       - name: Baixar XenonRecomp oficial
         uses: actions/checkout@v4
         with:
@@ -28,12 +35,8 @@ jobs:
       - name: Instalar dependencias
         run: |
           set -Eeuo pipefail
-
           sudo apt-get update
-          sudo apt-get install -y \
-            cmake ninja-build clang-18 llvm-18 \
-            lld-18 git gh
-
+          sudo apt-get install -y cmake ninja-build clang-18 llvm-18 lld-18 git gh
           cmake --version
           clang-18 --version
           ninja --version
@@ -42,60 +45,38 @@ jobs:
         working-directory: XenonRecomp
         run: |
           set -Eeuo pipefail
-
           git submodule status --recursive
-
           if git submodule status --recursive | grep -q '^-'; then
             echo "ERRO: submodulos nao inicializados."
             exit 1
           fi
 
-      - name: Configurar CMake
+      - name: Configurar XenonRecomp
         run: |
           set -Eeuo pipefail
-
           cmake -S XenonRecomp -B XenonRecomp/build \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang-18 \
             -DCMAKE_CXX_COMPILER=clang++-18
 
-      - name: Compilar XenonRecomp
+      - name: Compilar ferramentas Xenon
         run: |
           set -Eeuo pipefail
-
-          mkdir -p diagnostics
-
-          cmake --build XenonRecomp/build \
-            --config Release \
-            --parallel 2 \
+          mkdir -p diagnostics output/bin
+          cmake --build XenonRecomp/build --config Release --parallel 2 \
             2>&1 | tee diagnostics/build.log
 
-      - name: Localizar executaveis
+      - name: Localizar ferramentas
         run: |
           set -Eeuo pipefail
-
-          mkdir -p output/bin
-
-          echo "Executaveis encontrados:"
-          find XenonRecomp/build -type f -executable -print
-
-          analyse_path="$(find XenonRecomp/build \
-            -type f -executable \
-            -name XenonAnalyse -print -quit)"
-
-          recomp_path="$(find XenonRecomp/build \
-            -type f -executable \
-            -name XenonRecomp -print -quit)"
-
+          analyse_path="$(find XenonRecomp/build -type f -executable -name XenonAnalyse -print -quit)"
+          recomp_path="$(find XenonRecomp/build -type f -executable -name XenonRecomp -print -quit)"
           test -n "$analyse_path"
           test -n "$recomp_path"
-
           cp "$analyse_path" output/bin/XenonAnalyse
           cp "$recomp_path" output/bin/XenonRecomp
-
           chmod +x output/bin/*
-
           ls -lh output/bin/
 
       - name: Baixar FIFA 15 XEX
@@ -103,44 +84,56 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -Eeuo pipefail
-
-          mkdir -p private output/analysis
-
+          mkdir -p private output/analysis output/ppc
           gh release download fifa15-xex \
             --repo "$GITHUB_REPOSITORY" \
             --pattern "default.xex" \
             --dir private
-
           test -s private/default.xex
-
           ls -lh private/default.xex
 
-      - name: Executar XenonAnalyse
+      - name: Analisar tabelas de salto
         run: |
           set -Eeuo pipefail
-
-          echo "Analisando tabelas de salto do FIFA 15..."
-
           output/bin/XenonAnalyse \
             private/default.xex \
             output/analysis/fifa15_switch_tables.toml \
             2>&1 | tee diagnostics/xenonanalyse.log
-
-          test -s output/analysis/fifa15_switch_tables.toml
-
-          echo "Analise concluida."
-
-          echo "Linhas do TOML:"
+          test -f output/analysis/fifa15_switch_tables.toml
           wc -l output/analysis/fifa15_switch_tables.toml
-
-          echo "Inicio do relatorio:"
           head -40 output/analysis/fifa15_switch_tables.toml
 
-      - name: Salvar ferramentas e analises
+      - name: Validar configuracao do FIFA 15
+        run: |
+          set -Eeuo pipefail
+          test -s config/fifa15.toml
+          test -s XenonRecomp/XenonUtils/ppc_context.h
+          grep -q '^restgprlr_14_address' config/fifa15.toml
+          grep -q '^savevmx_64_address' config/fifa15.toml
+
+      - name: Recompilar PowerPC do FIFA 15 para C++
+        run: |
+          set -Eeuo pipefail
+          echo "Iniciando XenonRecomp para o FIFA 15..."
+          output/bin/XenonRecomp \
+            config/fifa15.toml \
+            XenonRecomp/XenonUtils/ppc_context.h \
+            2>&1 | tee diagnostics/xenonrecomp-fifa15.log
+          echo "Arquivos gerados:"
+          find output/ppc -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
+          test -s output/ppc/ppc_config.h
+          test -s output/ppc/ppc_context.h
+          test -s output/ppc/ppc_func_mapping.cpp
+          test -s output/ppc/ppc_recomp_shared.h
+          comp_count="$(find output/ppc -maxdepth 1 -type f -name 'ppc_recomp.*.cpp' | wc -l)"
+          test "$comp_count" -gt 0
+          echo "Quantidade de arquivos ppc_recomp: $comp_count"
+
+      - name: Salvar codigo C++ recompilado e diagnosticos
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: FIFA-15-XenonRecomp-Analysis
+          name: FIFA-15-XenonRecomp-Cpp
           path: |
             output/
             diagnostics/
