@@ -33,8 +33,10 @@ jobs:
           fetch-depth: 1
 
       - name: Instalar dependencias
+        shell: bash
         run: |
           set -Eeuo pipefail
+          trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build clang-18 llvm-18 lld-18 git gh
           cmake --version
@@ -43,17 +45,21 @@ jobs:
 
       - name: Verificar submodulos
         working-directory: XenonRecomp
+        shell: bash
         run: |
           set -Eeuo pipefail
-          git submodule status --recursive
-          if git submodule status --recursive | grep -q '^-'; then
-            echo "ERRO: submodulos nao inicializados."
+          trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
+          git submodule status --recursive | tee ../diagnostics-submodules.txt
+          if grep -E '^[+-]' ../diagnostics-submodules.txt; then
+            echo "::error::Existem submodulos ausentes ou fora do commit esperado."
             exit 1
           fi
 
       - name: Configurar XenonRecomp
+        shell: bash
         run: |
           set -Eeuo pipefail
+          trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
           cmake -S XenonRecomp -B XenonRecomp/build \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -61,80 +67,118 @@ jobs:
             -DCMAKE_CXX_COMPILER=clang++-18
 
       - name: Compilar ferramentas Xenon
+        shell: bash
         run: |
           set -Eeuo pipefail
-          mkdir -p diagnostics output/bin
+          mkdir -p diagnostics output/bin output/analysis output/ppc private
+          trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
           cmake --build XenonRecomp/build --config Release --parallel 2 \
             2>&1 | tee diagnostics/build.log
 
       - name: Localizar ferramentas
+        shell: bash
         run: |
           set -Eeuo pipefail
-          analyse_path="$(find XenonRecomp/build -type f -executable -name XenonAnalyse -print -quit)"
-          recomp_path="$(find XenonRecomp/build -type f -executable -name XenonRecomp -print -quit)"
-          test -n "$analyse_path"
-          test -n "$recomp_path"
+          trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
+          echo "Executaveis encontrados no diretorio de build:"
+          find XenonRecomp/build -type f \( -name XenonAnalyse -o -name XenonRecomp \) -print | tee diagnostics/executables-found.txt
+
+          analyse_path="$(find XenonRecomp/build -type f -name XenonAnalyse -print -quit)"
+          recomp_path="$(find XenonRecomp/build -type f -name XenonRecomp -print -quit)"
+
+          if [[ -z "$analyse_path" || ! -x "$analyse_path" ]]; then
+            echo "::error::XenonAnalyse nao foi encontrado ou nao e executavel."
+            exit 1
+          fi
+          if [[ -z "$recomp_path" || ! -x "$recomp_path" ]]; then
+            echo "::error::XenonRecomp nao foi encontrado ou nao e executavel."
+            exit 1
+          fi
+
           cp "$analyse_path" output/bin/XenonAnalyse
           cp "$recomp_path" output/bin/XenonRecomp
           chmod +x output/bin/*
-          ls -lh output/bin/
+          ls -lh output/bin/ | tee diagnostics/tools.txt
 
       - name: Baixar FIFA 15 XEX
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
           set -Eeuo pipefail
-          mkdir -p private output/analysis output/ppc
+          trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
+          mkdir -p private output/analysis output/ppc diagnostics
+          gh release view fifa15-xex --repo "$GITHUB_REPOSITORY" \
+            2>&1 | tee diagnostics/release-view.log
           gh release download fifa15-xex \
             --repo "$GITHUB_REPOSITORY" \
             --pattern "default.xex" \
-            --dir private
+            --dir private \
+            2>&1 | tee diagnostics/release-download.log
           test -s private/default.xex
-          ls -lh private/default.xex
+          ls -lh private/default.xex | tee diagnostics/xex-file.txt
 
       - name: Analisar tabelas de salto
+        shell: bash
         run: |
           set -Eeuo pipefail
+          trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
           output/bin/XenonAnalyse \
             private/default.xex \
             output/analysis/fifa15_switch_tables.toml \
             2>&1 | tee diagnostics/xenonanalyse.log
           test -f output/analysis/fifa15_switch_tables.toml
-          wc -l output/analysis/fifa15_switch_tables.toml
+          wc -l output/analysis/fifa15_switch_tables.toml | tee diagnostics/switch-table-lines.txt
           head -40 output/analysis/fifa15_switch_tables.toml
 
       - name: Validar configuracao do FIFA 15
+        shell: bash
         run: |
           set -Eeuo pipefail
+          trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
           test -s config/fifa15.toml
           test -s XenonRecomp/XenonUtils/ppc_context.h
           grep -q '^restgprlr_14_address' config/fifa15.toml
           grep -q '^savevmx_64_address' config/fifa15.toml
+          echo "Configuracao e ppc_context.h encontrados." | tee diagnostics/config-validation.txt
+          echo "Conteudo do TOML:"
+          cat config/fifa15.toml
 
       - name: Recompilar PowerPC do FIFA 15 para C++
+        shell: bash
         run: |
           set -Eeuo pipefail
+          trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
           echo "Iniciando XenonRecomp para o FIFA 15..."
           output/bin/XenonRecomp \
             config/fifa15.toml \
             XenonRecomp/XenonUtils/ppc_context.h \
             2>&1 | tee diagnostics/xenonrecomp-fifa15.log
+
           echo "Arquivos gerados:"
-          find output/ppc -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
+          find output/ppc -maxdepth 1 -type f -printf '%f %s bytes\n' | sort \
+            | tee diagnostics/generated-files.txt
+
           test -s output/ppc/ppc_config.h
           test -s output/ppc/ppc_context.h
           test -s output/ppc/ppc_func_mapping.cpp
           test -s output/ppc/ppc_recomp_shared.h
           comp_count="$(find output/ppc -maxdepth 1 -type f -name 'ppc_recomp.*.cpp' | wc -l)"
-          test "$comp_count" -gt 0
+          if [[ "$comp_count" -le 0 ]]; then
+            echo "::error::XenonRecomp terminou, mas nao gerou arquivos ppc_recomp.*.cpp."
+            exit 1
+          fi
           echo "Quantidade de arquivos ppc_recomp: $comp_count"
 
       - name: Salvar codigo C++ recompilado e diagnosticos
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: FIFA-15-XenonRecomp-Cpp
+          name: FIFA-15-XenonRecomp-Diagnostics
           path: |
-            output/
             diagnostics/
+            output/
+            diagnostics-submodules.txt
+            XenonRecomp/build/
           if-no-files-found: warn
+          retention-days: 7
