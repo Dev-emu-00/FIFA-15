@@ -34,6 +34,28 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
+      - name: Corrigir declaracao LZX da PR 146
+        shell: bash
+        working-directory: XenonRecomp
+        run: |
+          set -Eeuo pipefail
+          header="XenonUtils/xex_patcher.h"
+          if [[ ! -f "$header" ]]; then
+            echo "::error::Arquivo $header nao encontrado na PR #146."
+            exit 1
+          fi
+          if grep -q '^extern int lzxDecompress' "$header"; then
+            sed -i '/^extern int lzxDecompress(/d' "$header"
+            echo "Declaracao extern removida; a implementacao static em xex_patcher.cpp foi preservada."
+          elif ! grep -q '^extern int lzxDecompress' "$header"; then
+            echo "Declaracao extern ja nao existe; nenhuma alteracao necessaria."
+          fi
+          if grep -q '^extern int lzxDecompress' "$header"; then
+            echo "::error::A declaracao extern continua presente."
+            exit 1
+          fi
+          grep -n 'lzxDecompress' "$header" || true
+
       - name: Instalar dependencias
         shell: bash
         run: |
