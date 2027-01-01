@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/xenonrecomp-build.yml"
       - "config/fifa15.toml"
+      - "patches/xenonrecomp-fifa15.patch"
 
 permissions:
   contents: read
@@ -32,19 +33,14 @@ jobs:
 
           mkdir -p "${GITHUB_WORKSPACE}/config"
 
-          # Se o arquivo nao veio no checkout, recria a configuracao
-          # fornecida para este projeto. Se ja existir e nao estiver vazio,
-          # preserva o conteudo existente.
           if [[ ! -s "$CONFIG" ]]; then
-            echo "::warning::config/fifa15.toml ausente ou vazio no checkout; recriando a configuracao."
+            echo "::warning::config/fifa15.toml ausente ou vazio; recriando configuracao."
             cat > "$CONFIG" <<'TOML'
           [main]
-          # Caminhos relativos a este arquivo (config/fifa15.toml)
           file_path = "../private/default.xex"
           out_directory_path = "../output/ppc"
           switch_table_file_path = "../output/analysis/fifa15_switch_tables.toml"
 
-          # Enderecos identificados no PE reconstruido do FIFA 15.
           restgprlr_14_address = 0x825E5670
           savegprlr_14_address = 0x825E5620
           restfpr_14_address = 0x825E606C
@@ -54,7 +50,6 @@ jobs:
           restvmx_64_address = 0x83645C1C
           savevmx_64_address = 0x83645984
 
-          # Manter otimizacoes desativadas na primeira recompilacao.
           skip_lr = false
           skip_msr = false
           ctr_as_local = false
@@ -66,42 +61,62 @@ jobs:
           TOML
           fi
 
-          echo "Workspace: ${GITHUB_WORKSPACE}"
-          echo "Configuracao: ${CONFIG}"
           test -s "$CONFIG"
-          ls -l "$CONFIG"
+          echo "Configuracao: $CONFIG"
           sha256sum "$CONFIG"
 
       - name: Baixar XenonRecomp oficial
         uses: actions/checkout@v7
         with:
           repository: hedge-dev/XenonRecomp
-          # Testa a contribuicao PR #146, que adiciona varias instrucoes PowerPC.
-          # Nao e a branch principal oficial; esta execucao serve para comparar resultados.
           ref: refs/pull/146/head
           path: XenonRecomp
           submodules: recursive
           fetch-depth: 1
+
+      - name: Aplicar correcoes FIFA 15 ao XenonRecomp
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -Eeuo pipefail
+
+          PATCH="${GITHUB_WORKSPACE}/patches/xenonrecomp-fifa15.patch"
+
+          if [[ ! -s "$PATCH" ]]; then
+            echo "::error::Patch nao encontrado ou vazio: $PATCH"
+            exit 1
+          fi
+
+          echo "Validando patch..."
+          git -C XenonRecomp apply --check "$PATCH"
+
+          echo "Aplicando patch..."
+          git -C XenonRecomp apply "$PATCH"
+
+          echo "Verificando alteracoes..."
+          git -C XenonRecomp diff --check
+          git -C XenonRecomp diff --stat
+
+          echo "Patch aplicado com sucesso."
 
       - name: Corrigir declaracao LZX da PR 146
         shell: bash
         working-directory: XenonRecomp
         run: |
           set -Eeuo pipefail
+
           header="XenonUtils/xex_patcher.h"
           source="XenonUtils/xex_patcher.cpp"
+
           if [[ ! -f "$header" || ! -f "$source" ]]; then
             echo "::error::Arquivos do XexPatcher nao encontrados."
             exit 1
           fi
 
-          # xex.cpp tambem chama lzxDecompress. A declaracao externa no
-          # cabecalho deve permanecer visivel; a definicao nao pode ser static.
           if ! grep -q '^extern int lzxDecompress' "$header"; then
-            if grep -q '^int lzxDecompress' "$header"; then
-              :
-            else
-              sed -i '/^#pragma once/a\\extern int lzxDecompress(const void* lzxData, size_t lzxLength, void* dst, size_t dstLength, uint32_t windowSize, void* windowData, size_t windowDataLength);' "$header"
+            if ! grep -q '^int lzxDecompress' "$header"; then
+              sed -i '/^#pragma once/a\
+          extern int lzxDecompress(const void* lzxData, size_t lzxLength, void* dst, size_t dstLength, uint32_t windowSize, void* windowData, size_t windowDataLength);' "$header"
             fi
           fi
 
@@ -110,6 +125,7 @@ jobs:
           fi
 
           grep -n 'lzxDecompress' "$header" "$source"
+
           if grep -q '^static int lzxDecompress(' "$source"; then
             echo "::error::A definicao ainda esta marcada como static."
             exit 1
@@ -120,8 +136,10 @@ jobs:
         run: |
           set -Eeuo pipefail
           trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
+
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build clang-18 llvm-18 lld-18 git gh
+
           cmake --version
           clang-18 --version
           ninja --version
@@ -132,7 +150,9 @@ jobs:
         run: |
           set -Eeuo pipefail
           trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
+
           git submodule status --recursive | tee ../diagnostics-submodules.txt
+
           if grep -E '^[+-]' ../diagnostics-submodules.txt; then
             echo "::error::Existem submodulos ausentes ou fora do commit esperado."
             exit 1
@@ -143,6 +163,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
+
           cmake -S XenonRecomp -B XenonRecomp/build \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -154,7 +175,9 @@ jobs:
         run: |
           set -Eeuo pipefail
           mkdir -p diagnostics output/bin output/analysis output/ppc private
+
           trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
+
           cmake --build XenonRecomp/build --config Release --parallel 2 \
             2>&1 | tee diagnostics/build.log
 
@@ -163,8 +186,12 @@ jobs:
         run: |
           set -Eeuo pipefail
           trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
-          echo "Executaveis encontrados no diretorio de build:"
-          find XenonRecomp/build -type f \( -name XenonAnalyse -o -name XenonRecomp \) -print | tee diagnostics/executables-found.txt
+
+          mkdir -p diagnostics output/bin
+
+          find XenonRecomp/build -type f \
+            \( -name XenonAnalyse -o -name XenonRecomp \) \
+            -print | tee diagnostics/executables-found.txt
 
           analyse_path="$(find XenonRecomp/build -type f -name XenonAnalyse -print -quit)"
           recomp_path="$(find XenonRecomp/build -type f -name XenonRecomp -print -quit)"
@@ -173,6 +200,7 @@ jobs:
             echo "::error::XenonAnalyse nao foi encontrado ou nao e executavel."
             exit 1
           fi
+
           if [[ -z "$recomp_path" || ! -x "$recomp_path" ]]; then
             echo "::error::XenonRecomp nao foi encontrado ou nao e executavel."
             exit 1
@@ -180,6 +208,7 @@ jobs:
 
           cp "$analyse_path" output/bin/XenonAnalyse
           cp "$recomp_path" output/bin/XenonRecomp
+
           chmod +x output/bin/*
           ls -lh output/bin/ | tee diagnostics/tools.txt
 
@@ -190,14 +219,18 @@ jobs:
         run: |
           set -Eeuo pipefail
           trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
+
           mkdir -p private output/analysis output/ppc diagnostics
+
           gh release view fifa15-xex --repo "$GITHUB_REPOSITORY" \
             2>&1 | tee diagnostics/release-view.log
+
           gh release download fifa15-xex \
             --repo "$GITHUB_REPOSITORY" \
             --pattern "default.xex" \
             --dir private \
             2>&1 | tee diagnostics/release-download.log
+
           test -s private/default.xex
           ls -lh private/default.xex | tee diagnostics/xex-file.txt
 
@@ -206,12 +239,17 @@ jobs:
         run: |
           set -Eeuo pipefail
           trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
+
           output/bin/XenonAnalyse \
             private/default.xex \
             output/analysis/fifa15_switch_tables.toml \
             2>&1 | tee diagnostics/xenonanalyse.log
+
           test -f output/analysis/fifa15_switch_tables.toml
-          wc -l output/analysis/fifa15_switch_tables.toml | tee diagnostics/switch-table-lines.txt
+
+          wc -l output/analysis/fifa15_switch_tables.toml \
+            | tee diagnostics/switch-table-lines.txt
+
           head -40 output/analysis/fifa15_switch_tables.toml
 
       - name: Validar configuracao do FIFA 15
@@ -224,30 +262,15 @@ jobs:
           CONFIG="${GITHUB_WORKSPACE}/config/fifa15.toml"
           PPC_CONTEXT="${GITHUB_WORKSPACE}/XenonRecomp/XenonUtils/ppc_context.h"
 
-          echo "Diretorio atual: $(pwd)"
-          echo "Workspace: ${GITHUB_WORKSPACE}"
-          echo "Verificando configuracao: ${CONFIG}"
-
-          if [[ ! -f "$CONFIG" ]]; then
-            echo "::error::Arquivo nao encontrado: $CONFIG"
-            echo "Arquivos TOML encontrados no workspace:"
-            find "$GITHUB_WORKSPACE" -type f -name '*.toml' -print || true
-            echo "Conteudo da raiz:"
-            ls -la "$GITHUB_WORKSPACE"
-            echo "Conteudo de config:"
-            ls -la "$GITHUB_WORKSPACE/config" || true
+          test -s "$CONFIG" || {
+            echo "::error::config/fifa15.toml nao encontrado ou vazio."
             exit 1
-          fi
+          }
 
-          if [[ ! -s "$CONFIG" ]]; then
-            echo "::error::O arquivo config/fifa15.toml esta vazio."
+          test -s "$PPC_CONTEXT" || {
+            echo "::error::ppc_context.h nao encontrado ou vazio."
             exit 1
-          fi
-
-          if [[ ! -s "$PPC_CONTEXT" ]]; then
-            echo "::error::ppc_context.h nao encontrado ou vazio: $PPC_CONTEXT"
-            exit 1
-          fi
+          }
 
           grep -q '^restgprlr_14_address' "$CONFIG"
           grep -q '^savevmx_64_address' "$CONFIG"
@@ -258,7 +281,6 @@ jobs:
             echo "Validacao concluida."
           } | tee diagnostics/config-validation.txt
 
-          echo "Conteudo do TOML:"
           cat "$CONFIG"
 
       - name: Recompilar PowerPC do FIFA 15 para C++
@@ -266,25 +288,30 @@ jobs:
         run: |
           set -Eeuo pipefail
           trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
+
           echo "Iniciando XenonRecomp para o FIFA 15..."
+
           output/bin/XenonRecomp \
             config/fifa15.toml \
             XenonRecomp/XenonUtils/ppc_context.h \
             2>&1 | tee diagnostics/xenonrecomp-fifa15.log
 
-          echo "Arquivos gerados:"
-          find output/ppc -maxdepth 1 -type f -printf '%f %s bytes\n' | sort \
+          find output/ppc -maxdepth 1 -type f \
+            -printf '%f %s bytes\n' | sort \
             | tee diagnostics/generated-files.txt
 
           test -s output/ppc/ppc_config.h
           test -s output/ppc/ppc_context.h
           test -s output/ppc/ppc_func_mapping.cpp
           test -s output/ppc/ppc_recomp_shared.h
+
           comp_count="$(find output/ppc -maxdepth 1 -type f -name 'ppc_recomp.*.cpp' | wc -l)"
+
           if [[ "$comp_count" -le 0 ]]; then
-            echo "::error::XenonRecomp terminou, mas nao gerou arquivos ppc_recomp.*.cpp."
+            echo "::error::Nenhum arquivo ppc_recomp.*.cpp foi gerado."
             exit 1
           fi
+
           echo "Quantidade de arquivos ppc_recomp: $comp_count"
 
       - name: Comparar instrucoes nao reconhecidas
@@ -293,10 +320,13 @@ jobs:
         run: |
           set -u
           mkdir -p diagnostics
+
           log="diagnostics/xenonrecomp-fifa15.log"
+
           if [[ -f "$log" ]]; then
             unrecognized="$(grep -c '^Unrecognized instruction at ' "$log" || true)"
             undecoded="$(grep -c '^Unable to decode instruction ' "$log" || true)"
+
             {
               echo "XenonRecomp testado: refs/pull/146/head"
               echo "Instrucoes nao reconhecidas: $unrecognized"
@@ -306,6 +336,7 @@ jobs:
               grep '^Unrecognized instruction at ' "$log" \
                 | sed -E 's/^.*: //' | sort | uniq -c | sort -nr || true
             } | tee diagnostics/opcode-comparison.txt
+
             {
               echo "### Resultado do teste PR #146"
               echo
@@ -313,7 +344,8 @@ jobs:
               echo "- Instrucoes nao decodificadas: **$undecoded**"
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Log de recompilacao ainda nao existe." | tee diagnostics/opcode-comparison.txt
+            echo "Log de recompilacao ainda nao existe." \
+              | tee diagnostics/opcode-comparison.txt
           fi
 
       - name: Salvar codigo C++ recompilado e diagnosticos
