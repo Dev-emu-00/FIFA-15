@@ -40,21 +40,31 @@ jobs:
         run: |
           set -Eeuo pipefail
           header="XenonUtils/xex_patcher.h"
-          if [[ ! -f "$header" ]]; then
-            echo "::error::Arquivo $header nao encontrado na PR #146."
+          source="XenonUtils/xex_patcher.cpp"
+          if [[ ! -f "$header" || ! -f "$source" ]]; then
+            echo "::error::Arquivos do XexPatcher nao encontrados."
             exit 1
           fi
-          if grep -q '^extern int lzxDecompress' "$header"; then
-            sed -i '/^extern int lzxDecompress(/d' "$header"
-            echo "Declaracao extern removida; a implementacao static em xex_patcher.cpp foi preservada."
-          elif ! grep -q '^extern int lzxDecompress' "$header"; then
-            echo "Declaracao extern ja nao existe; nenhuma alteracao necessaria."
+
+          # xex.cpp tambem chama lzxDecompress. A declaracao externa no
+          # cabecalho deve permanecer visivel; a definicao nao pode ser static.
+          if ! grep -q '^extern int lzxDecompress' "$header"; then
+            if grep -q '^int lzxDecompress' "$header"; then
+              :
+            else
+              sed -i '/^#pragma once/a\\extern int lzxDecompress(const void* lzxData, size_t lzxLength, void* dst, size_t dstLength, uint32_t windowSize, void* windowData, size_t windowDataLength);' "$header"
+            fi
           fi
-          if grep -q '^extern int lzxDecompress' "$header"; then
-            echo "::error::A declaracao extern continua presente."
+
+          if grep -q '^static int lzxDecompress(' "$source"; then
+            sed -i 's/^static int lzxDecompress(/int lzxDecompress(/' "$source"
+          fi
+
+          grep -n 'lzxDecompress' "$header" "$source"
+          if grep -q '^static int lzxDecompress(' "$source"; then
+            echo "::error::A definicao ainda esta marcada como static."
             exit 1
           fi
-          grep -n 'lzxDecompress' "$header" || true
 
       - name: Instalar dependencias
         shell: bash
