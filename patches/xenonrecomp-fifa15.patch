@@ -214,7 +214,7 @@ diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
      case PPC_INST_STHBRX:
          print("{}", mmioStore() ? "\tPPC_MM_STORE_U16(" : "\tPPC_STORE_U16(");
          if (insn.operands[1] != 0)
-@@ -1648,7 +1770,14 @@
+@@ -1648,6 +1770,14 @@
              print("{}.u32 + ", r(insn.operands[1]));
          println("{}.u32, {}.u16);", r(insn.operands[2]), r(insn.operands[0]));
          break;
