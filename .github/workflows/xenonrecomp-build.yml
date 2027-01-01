@@ -131,6 +131,40 @@ jobs:
           wc -l output/analysis/fifa15_switch_tables.toml | tee diagnostics/switch-table-lines.txt
           head -40 output/analysis/fifa15_switch_tables.toml
 
+      - name: Criar configuracao do FIFA 15
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
+          mkdir -p config output/ppc output/analysis
+          cat > config/fifa15.toml <<'TOML'
+          [main]
+          file_path = "../private/default.xex"
+          out_directory_path = "../output/ppc"
+          switch_table_file_path = "../output/analysis/fifa15_switch_tables.toml"
+
+          restgprlr_14_address = 0x825E5670
+          savegprlr_14_address = 0x825E5620
+          restfpr_14_address = 0x825E606C
+          savefpr_14_address = 0x825E6020
+          restvmx_14_address = 0x83645B88
+          savevmx_14_address = 0x836458F0
+          restvmx_64_address = 0x83645C1C
+          savevmx_64_address = 0x83645984
+
+          skip_lr = false
+          skip_msr = false
+          ctr_as_local = false
+          xer_as_local = false
+          reserved_as_local = false
+          cr_as_local = false
+          non_argument_as_local = false
+          non_volatile_as_local = false
+          TOML
+          test -s config/fifa15.toml
+          echo "Configuracao criada:"
+          cat config/fifa15.toml | tee diagnostics/fifa15-config-generated.txt
+
       - name: Validar configuracao do FIFA 15
         shell: bash
         run: |
