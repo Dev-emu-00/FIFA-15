@@ -27,7 +27,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: hedge-dev/XenonRecomp
-          ref: main
+          # Testa a contribuicao PR #146, que adiciona varias instrucoes PowerPC.
+          # Nao e a branch principal oficial; esta execucao serve para comparar resultados.
+          ref: refs/pull/146/head
           path: XenonRecomp
           submodules: recursive
           fetch-depth: 1
@@ -131,40 +133,6 @@ jobs:
           wc -l output/analysis/fifa15_switch_tables.toml | tee diagnostics/switch-table-lines.txt
           head -40 output/analysis/fifa15_switch_tables.toml
 
-      - name: Criar configuracao do FIFA 15
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
-          mkdir -p config output/ppc output/analysis
-          cat > config/fifa15.toml <<'TOML'
-          [main]
-          file_path = "../private/default.xex"
-          out_directory_path = "../output/ppc"
-          switch_table_file_path = "../output/analysis/fifa15_switch_tables.toml"
-
-          restgprlr_14_address = 0x825E5670
-          savegprlr_14_address = 0x825E5620
-          restfpr_14_address = 0x825E606C
-          savefpr_14_address = 0x825E6020
-          restvmx_14_address = 0x83645B88
-          savevmx_14_address = 0x836458F0
-          restvmx_64_address = 0x83645C1C
-          savevmx_64_address = 0x83645984
-
-          skip_lr = false
-          skip_msr = false
-          ctr_as_local = false
-          xer_as_local = false
-          reserved_as_local = false
-          cr_as_local = false
-          non_argument_as_local = false
-          non_volatile_as_local = false
-          TOML
-          test -s config/fifa15.toml
-          echo "Configuracao criada:"
-          cat config/fifa15.toml | tee diagnostics/fifa15-config-generated.txt
-
       - name: Validar configuracao do FIFA 15
         shell: bash
         run: |
@@ -204,11 +172,40 @@ jobs:
           fi
           echo "Quantidade de arquivos ppc_recomp: $comp_count"
 
+      - name: Comparar instrucoes nao reconhecidas
+        if: always()
+        shell: bash
+        run: |
+          set -u
+          mkdir -p diagnostics
+          log="diagnostics/xenonrecomp-fifa15.log"
+          if [[ -f "$log" ]]; then
+            unrecognized="$(grep -c '^Unrecognized instruction at ' "$log" || true)"
+            undecoded="$(grep -c '^Unable to decode instruction ' "$log" || true)"
+            {
+              echo "XenonRecomp testado: refs/pull/146/head"
+              echo "Instrucoes nao reconhecidas: $unrecognized"
+              echo "Instrucoes nao decodificadas: $undecoded"
+              echo
+              echo "Mnemonicos nao reconhecidos (contagem):"
+              grep '^Unrecognized instruction at ' "$log" \
+                | sed -E 's/^.*: //' | sort | uniq -c | sort -nr || true
+            } | tee diagnostics/opcode-comparison.txt
+            {
+              echo "### Resultado do teste PR #146"
+              echo
+              echo "- Instrucoes nao reconhecidas: **$unrecognized**"
+              echo "- Instrucoes nao decodificadas: **$undecoded**"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Log de recompilacao ainda nao existe." | tee diagnostics/opcode-comparison.txt
+          fi
+
       - name: Salvar codigo C++ recompilado e diagnosticos
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: FIFA-15-XenonRecomp-Diagnostics
+          name: FIFA-15-XenonRecomp-PR146-Test
           path: |
             diagnostics/
             output/
