@@ -23,6 +23,55 @@ jobs:
           ref: main
           fetch-depth: 1
 
+      - name: Garantir configuracao do FIFA 15
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -Eeuo pipefail
+          CONFIG="${GITHUB_WORKSPACE}/config/fifa15.toml"
+
+          mkdir -p "${GITHUB_WORKSPACE}/config"
+
+          # Se o arquivo nao veio no checkout, recria a configuracao
+          # fornecida para este projeto. Se ja existir e nao estiver vazio,
+          # preserva o conteudo existente.
+          if [[ ! -s "$CONFIG" ]]; then
+            echo "::warning::config/fifa15.toml ausente ou vazio no checkout; recriando a configuracao."
+            cat > "$CONFIG" <<'TOML'
+          [main]
+          # Caminhos relativos a este arquivo (config/fifa15.toml)
+          file_path = "../private/default.xex"
+          out_directory_path = "../output/ppc"
+          switch_table_file_path = "../output/analysis/fifa15_switch_tables.toml"
+
+          # Enderecos identificados no PE reconstruido do FIFA 15.
+          restgprlr_14_address = 0x825E5670
+          savegprlr_14_address = 0x825E5620
+          restfpr_14_address = 0x825E606C
+          savefpr_14_address = 0x825E6020
+          restvmx_14_address = 0x83645B88
+          savevmx_14_address = 0x836458F0
+          restvmx_64_address = 0x83645C1C
+          savevmx_64_address = 0x83645984
+
+          # Manter otimizacoes desativadas na primeira recompilacao.
+          skip_lr = false
+          skip_msr = false
+          ctr_as_local = false
+          xer_as_local = false
+          reserved_as_local = false
+          cr_as_local = false
+          non_argument_as_local = false
+          non_volatile_as_local = false
+          TOML
+          fi
+
+          echo "Workspace: ${GITHUB_WORKSPACE}"
+          echo "Configuracao: ${CONFIG}"
+          test -s "$CONFIG"
+          ls -l "$CONFIG"
+          sha256sum "$CONFIG"
+
       - name: Baixar XenonRecomp oficial
         uses: actions/checkout@v7
         with:
@@ -167,16 +216,50 @@ jobs:
 
       - name: Validar configuracao do FIFA 15
         shell: bash
+        working-directory: ${{ github.workspace }}
         run: |
           set -Eeuo pipefail
           trap 'rc=$?; echo "::error::Falha na linha ${LINENO}: ${BASH_COMMAND} (codigo ${rc})"; exit "$rc"' ERR
-          test -s config/fifa15.toml
-          test -s XenonRecomp/XenonUtils/ppc_context.h
-          grep -q '^restgprlr_14_address' config/fifa15.toml
-          grep -q '^savevmx_64_address' config/fifa15.toml
-          echo "Configuracao e ppc_context.h encontrados." | tee diagnostics/config-validation.txt
+
+          CONFIG="${GITHUB_WORKSPACE}/config/fifa15.toml"
+          PPC_CONTEXT="${GITHUB_WORKSPACE}/XenonRecomp/XenonUtils/ppc_context.h"
+
+          echo "Diretorio atual: $(pwd)"
+          echo "Workspace: ${GITHUB_WORKSPACE}"
+          echo "Verificando configuracao: ${CONFIG}"
+
+          if [[ ! -f "$CONFIG" ]]; then
+            echo "::error::Arquivo nao encontrado: $CONFIG"
+            echo "Arquivos TOML encontrados no workspace:"
+            find "$GITHUB_WORKSPACE" -type f -name '*.toml' -print || true
+            echo "Conteudo da raiz:"
+            ls -la "$GITHUB_WORKSPACE"
+            echo "Conteudo de config:"
+            ls -la "$GITHUB_WORKSPACE/config" || true
+            exit 1
+          fi
+
+          if [[ ! -s "$CONFIG" ]]; then
+            echo "::error::O arquivo config/fifa15.toml esta vazio."
+            exit 1
+          fi
+
+          if [[ ! -s "$PPC_CONTEXT" ]]; then
+            echo "::error::ppc_context.h nao encontrado ou vazio: $PPC_CONTEXT"
+            exit 1
+          fi
+
+          grep -q '^restgprlr_14_address' "$CONFIG"
+          grep -q '^savevmx_64_address' "$CONFIG"
+
+          {
+            echo "Configuracao encontrada: $CONFIG"
+            echo "ppc_context encontrado: $PPC_CONTEXT"
+            echo "Validacao concluida."
+          } | tee diagnostics/config-validation.txt
+
           echo "Conteudo do TOML:"
-          cat config/fifa15.toml
+          cat "$CONFIG"
 
       - name: Recompilar PowerPC do FIFA 15 para C++
         shell: bash
