@@ -1,0 +1,27 @@
+[main]
+# Caminhos relativos a este arquivo (config/fifa15.toml)
+file_path = "../private/default.xex"
+out_directory_path = "../output/ppc"
+switch_table_file_path = "../output/analysis/fifa15_switch_tables.toml"
+
+# Enderecos identificados no PE reconstruido do FIFA 15.
+# Cada endereco corresponde ao inicio do padrao de instrucoes documentado
+# pelo XenonRecomp para a funcao de salvar/restaurar registradores.
+restgprlr_14_address = 0x825E5670
+savegprlr_14_address = 0x825E5620
+restfpr_14_address = 0x825E606C
+savefpr_14_address = 0x825E6020
+restvmx_14_address = 0x83645B88
+savevmx_14_address = 0x836458F0
+restvmx_64_address = 0x83645C1C
+savevmx_64_address = 0x83645984
+
+# Manter otimizacoes desativadas na primeira recompilacao.
+skip_lr = false
+skip_msr = false
+ctr_as_local = false
+xer_as_local = false
+reserved_as_local = false
+cr_as_local = false
+non_argument_as_local = false
+non_volatile_as_local = false
