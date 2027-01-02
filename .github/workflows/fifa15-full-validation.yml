@@ -18,11 +18,18 @@ concurrency:
 
 jobs:
   full-validation:
-    name: Executar todos os testes existentes
+    name: FIFA 15 - Testes e diagnosticos completos
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     steps:
+      - name: Preparar ambiente
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p validation-results/artifacts
+          echo "Ambiente de validacao preparado."
+
       - name: Verificar token de acesso
         shell: bash
         env:
@@ -31,12 +38,13 @@ jobs:
           set -Eeuo pipefail
 
           if [[ -z "${GH_TOKEN:-}" ]]; then
-            echo "::error::Configure o secret FIFA15_ACTIONS_TOKEN."
-            echo "O token precisa ter permissao Actions: Read and write."
+            echo "::error::Secret FIFA15_ACTIONS_TOKEN nao configurado."
+            echo "Configure um token com permissao Actions: Read and write."
             exit 1
           fi
 
           gh auth status
+          gh api user --jq '.login'
 
       - name: Iniciar todos os workflows
         id: dispatch
@@ -46,6 +54,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -Eeuo pipefail
+
+          echo "failed=1" >> "$GITHUB_OUTPUT"
 
           mkdir -p validation-results
 
@@ -65,30 +75,64 @@ jobs:
           echo "$start_epoch" > validation-results/start-epoch.txt
 
           : > validation-results/dispatched-workflows.txt
+          : > validation-results/dispatch-status.csv
+
+          failed=0
 
           for workflow in "${workflows[@]}"; do
+            echo
             echo "======================================"
             echo "Iniciando: $workflow"
             echo "======================================"
 
-            gh workflow run "$workflow" \
+            if gh workflow run "$workflow" \
               --repo "$GH_REPO" \
-              --ref main
+              --ref main; then
 
-            echo "$workflow" \
-              >> validation-results/dispatched-workflows.txt
+              echo "$workflow" \
+                >> validation-results/dispatched-workflows.txt
+
+              echo "$workflow,success" \
+                >> validation-results/dispatch-status.csv
+
+              echo "[OK] Workflow iniciado: $workflow"
+            else
+              echo "$workflow,dispatch_failed" \
+                >> validation-results/dispatch-status.csv
+
+              echo "::error::Nao foi possivel iniciar $workflow."
+              failed=1
+            fi
           done
 
-          echo "Todos os workflows foram solicitados."
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+
+          echo
+          echo "Resumo do disparo:"
+          cat validation-results/dispatch-status.csv
 
       - name: Aguardar todos os workflows
         id: wait
+        if: always()
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.FIFA15_ACTIONS_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -Eeuo pipefail
+
+          echo "failed=1" >> "$GITHUB_OUTPUT"
+
+          mkdir -p validation-results
+
+          if [[ ! -s validation-results/dispatched-workflows.txt ]]; then
+            echo "::error::Nenhum workflow foi registrado como iniciado."
+
+            echo "Nenhum workflow iniciado." \
+              > validation-results/wait-error.txt
+
+            exit 0
+          fi
 
           START_EPOCH="$(cat validation-results/start-epoch.txt)"
           DEADLINE=$(( $(date -u +%s) + 21600 ))
@@ -109,22 +153,26 @@ jobs:
             all_finished=true
 
             for workflow in "${WORKFLOWS[@]}"; do
-              state="${RUN_STATES[$workflow]}"
-
-              if [[ "$state" == "completed" ]]; then
+              if [[ "${RUN_STATES[$workflow]}" == "completed" ]]; then
                 continue
               fi
 
               all_finished=false
 
               if [[ -z "${RUN_IDS[$workflow]:-}" ]]; then
-                runs="$(gh run list \
+                echo "Procurando execucao: $workflow"
+
+                if ! runs="$(gh run list \
                   --repo "$GH_REPO" \
                   --workflow "$workflow" \
                   --branch main \
                   --event workflow_dispatch \
                   --limit 30 \
-                  --json databaseId,status,conclusion,createdAt)"
+                  --json databaseId,status,conclusion,createdAt)"; then
+
+                  echo "AVISO: nao foi possivel consultar $workflow."
+                  continue
+                fi
 
                 run_id="$(echo "$runs" | jq -r \
                   --argjson start "$START_EPOCH" '
@@ -141,18 +189,22 @@ jobs:
 
                 if [[ -n "$run_id" ]]; then
                   RUN_IDS["$workflow"]="$run_id"
-                  echo "Encontrado $workflow: run $run_id"
+                  echo "Execucao encontrada: $workflow / $run_id"
                 else
-                  echo "Aguardando criacao da execucao: $workflow"
+                  echo "Aguardando execucao: $workflow"
                   continue
                 fi
               fi
 
               run_id="${RUN_IDS[$workflow]}"
 
-              details="$(gh run view "$run_id" \
+              if ! details="$(gh run view "$run_id" \
                 --repo "$GH_REPO" \
-                --json status,conclusion)"
+                --json status,conclusion)"; then
+
+                echo "AVISO: nao foi possivel consultar run $run_id."
+                continue
+              fi
 
               status="$(echo "$details" | jq -r '.status')"
               conclusion="$(echo "$details" | jq -r '.conclusion // "pending"')"
@@ -189,6 +241,8 @@ jobs:
             echo "|---|---:|---|"
           } > validation-results/summary.md
 
+          : > validation-results/runs.csv
+
           for workflow in "${WORKFLOWS[@]}"; do
             run_id="${RUN_IDS[$workflow]:-not-found}"
             conclusion="${RUN_CONCLUSIONS[$workflow]}"
@@ -210,7 +264,7 @@ jobs:
 
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
 
-      - name: Baixar artefatos de todos os testes
+      - name: Baixar artefatos dos workflows
         if: always()
         shell: bash
         env:
@@ -221,8 +275,8 @@ jobs:
 
           mkdir -p validation-results/artifacts
 
-          if [[ ! -f validation-results/runs.csv ]]; then
-            echo "Nenhuma execucao foi localizada."
+          if [[ ! -s validation-results/runs.csv ]]; then
+            echo "Nenhuma execucao localizada para baixar."
             exit 0
           fi
 
@@ -234,17 +288,20 @@ jobs:
 
             mkdir -p "$destination"
 
-            echo "Baixando artefatos de $workflow - run $run_id"
+            echo "Baixando artefatos: $workflow"
 
             if gh run download "$run_id" \
               --repo "$GH_REPO" \
               --dir "$destination"; then
-              echo "Download concluido: $workflow"
+
+              echo "[OK] Artefatos processados: $workflow"
             else
-              echo "AVISO: nenhum artefato baixado de $workflow"
-              echo "Download indisponivel ou sem artefatos." \
+              echo "AVISO: artefatos indisponiveis para $workflow."
+
+              echo "Nenhum artefato disponivel ou download falhou." \
                 > "$destination/DOWNLOAD-WARNING.txt"
             fi
+
           done < validation-results/runs.csv
 
       - name: Gerar relatorio final
@@ -260,17 +317,27 @@ jobs:
             echo
             echo "Data: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
             echo
+            echo "## Resultado dos disparos"
+            echo
+
+            if [[ -f validation-results/dispatch-status.csv ]]; then
+              cat validation-results/dispatch-status.csv
+            else
+              echo "Relatorio de disparos indisponivel."
+            fi
+
+            echo
             echo "## Resultado dos workflows"
             echo
 
             if [[ -f validation-results/summary.md ]]; then
               cat validation-results/summary.md
             else
-              echo "Relatorio de execucoes nao disponivel."
+              echo "Relatorio de execucoes indisponivel."
             fi
 
             echo
-            echo "## Artefatos coletados"
+            echo "## Arquivos coletados"
             echo
 
             find validation-results/artifacts \
@@ -279,13 +346,14 @@ jobs:
               2>/dev/null | sort || true
 
             echo
-            echo "## Limites desta validacao"
+            echo "## Limites da validacao"
             echo
             echo "- Build aprovado nao comprova jogo funcional."
-            echo "- Testes de GPU real exigem dispositivo Android."
-            echo "- Testes de audio real exigem dispositivo Android."
-            echo "- Testes unitarios so comprovam o que foi implementado."
-            echo "- Workflows duplicados podem executar testes semelhantes."
+            echo "- GPU real exige dispositivo Android."
+            echo "- Audio real exige dispositivo Android."
+            echo "- Testes unitarios comprovam somente o codigo testado."
+            echo "- Testes ainda nao implementados nao sao considerados aprovados."
+
           } > validation-results/FINAL-REPORT.md
 
           cat validation-results/FINAL-REPORT.md
@@ -299,12 +367,25 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Falhar se algum workflow falhou
+      - name: Validar resultado final
         if: always()
         shell: bash
+        env:
+          DISPATCH_FAILED: ${{ steps.dispatch.outputs.failed }}
+          WAIT_FAILED: ${{ steps.wait.outputs.failed }}
         run: |
-          if [[ "${{ steps.wait.outputs.failed }}" != "0" ]]; then
-            echo "::error::Um ou mais workflows falharam ou nao foram encontrados."
+          set -Eeuo pipefail
+
+          echo "Resultado do disparo: ${DISPATCH_FAILED:-indisponivel}"
+          echo "Resultado da espera: ${WAIT_FAILED:-indisponivel}"
+
+          if [[ "${DISPATCH_FAILED:-1}" != "0" ]]; then
+            echo "::error::Um ou mais workflows nao foram iniciados."
+            exit 1
+          fi
+
+          if [[ "${WAIT_FAILED:-1}" != "0" ]]; then
+            echo "::error::Um ou mais workflows falharam ou nao foram localizados."
             exit 1
           fi
 
