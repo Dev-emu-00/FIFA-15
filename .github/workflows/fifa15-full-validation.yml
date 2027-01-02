@@ -1,0 +1,311 @@
+name: FIFA 15 - Full Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/fifa15-full-validation.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: fifa15-full-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  full-validation:
+    name: Executar todos os testes existentes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Verificar token de acesso
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.FIFA15_ACTIONS_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error::Configure o secret FIFA15_ACTIONS_TOKEN."
+            echo "O token precisa ter permissao Actions: Read and write."
+            exit 1
+          fi
+
+          gh auth status
+
+      - name: Iniciar todos os workflows
+        id: dispatch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.FIFA15_ACTIONS_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -Eeuo pipefail
+
+          mkdir -p validation-results
+
+          workflows=(
+            "build.yml"
+            "android-apk.yml"
+            "android-build.yml"
+            "fifa15-analysis.yml"
+            "fifa15-advanced-analysis.yml"
+            "fifa15-ppc-scan.yml"
+            "fifa15-xenon-analyse.yml"
+            "xenonrecomp-build.yml"
+            "xenonrecomp.yml"
+          )
+
+          start_epoch="$(date -u +%s)"
+          echo "$start_epoch" > validation-results/start-epoch.txt
+
+          : > validation-results/dispatched-workflows.txt
+
+          for workflow in "${workflows[@]}"; do
+            echo "======================================"
+            echo "Iniciando: $workflow"
+            echo "======================================"
+
+            gh workflow run "$workflow" \
+              --repo "$GH_REPO" \
+              --ref main
+
+            echo "$workflow" \
+              >> validation-results/dispatched-workflows.txt
+          done
+
+          echo "Todos os workflows foram solicitados."
+
+      - name: Aguardar todos os workflows
+        id: wait
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.FIFA15_ACTIONS_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -Eeuo pipefail
+
+          START_EPOCH="$(cat validation-results/start-epoch.txt)"
+          DEADLINE=$(( $(date -u +%s) + 21600 ))
+
+          declare -A RUN_IDS
+          declare -A RUN_STATES
+          declare -A RUN_CONCLUSIONS
+
+          mapfile -t WORKFLOWS \
+            < validation-results/dispatched-workflows.txt
+
+          for workflow in "${WORKFLOWS[@]}"; do
+            RUN_STATES["$workflow"]="waiting"
+            RUN_CONCLUSIONS["$workflow"]="pending"
+          done
+
+          while true; do
+            all_finished=true
+
+            for workflow in "${WORKFLOWS[@]}"; do
+              state="${RUN_STATES[$workflow]}"
+
+              if [[ "$state" == "completed" ]]; then
+                continue
+              fi
+
+              all_finished=false
+
+              if [[ -z "${RUN_IDS[$workflow]:-}" ]]; then
+                runs="$(gh run list \
+                  --repo "$GH_REPO" \
+                  --workflow "$workflow" \
+                  --branch main \
+                  --event workflow_dispatch \
+                  --limit 30 \
+                  --json databaseId,status,conclusion,createdAt)"
+
+                run_id="$(echo "$runs" | jq -r \
+                  --argjson start "$START_EPOCH" '
+                    [
+                      .[]
+                      | select(
+                          (.createdAt | fromdateiso8601) >= $start
+                        )
+                    ]
+                    | sort_by(.createdAt)
+                    | last
+                    | .databaseId // empty
+                  ')"
+
+                if [[ -n "$run_id" ]]; then
+                  RUN_IDS["$workflow"]="$run_id"
+                  echo "Encontrado $workflow: run $run_id"
+                else
+                  echo "Aguardando criacao da execucao: $workflow"
+                  continue
+                fi
+              fi
+
+              run_id="${RUN_IDS[$workflow]}"
+
+              details="$(gh run view "$run_id" \
+                --repo "$GH_REPO" \
+                --json status,conclusion)"
+
+              status="$(echo "$details" | jq -r '.status')"
+              conclusion="$(echo "$details" | jq -r '.conclusion // "pending"')"
+
+              echo "$workflow: $status / $conclusion"
+
+              if [[ "$status" == "completed" ]]; then
+                RUN_STATES["$workflow"]="completed"
+                RUN_CONCLUSIONS["$workflow"]="$conclusion"
+              fi
+            done
+
+            if [[ "$all_finished" == "true" ]]; then
+              break
+            fi
+
+            if (( $(date -u +%s) >= DEADLINE )); then
+              echo "::error::Tempo limite de seis horas atingido."
+              break
+            fi
+
+            sleep 15
+          done
+
+          failed=0
+
+          {
+            echo "# FIFA 15 - Full Validation"
+            echo
+            echo "Data: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            echo "Repositorio: $GH_REPO"
+            echo
+            echo "| Workflow | Run ID | Resultado |"
+            echo "|---|---:|---|"
+          } > validation-results/summary.md
+
+          for workflow in "${WORKFLOWS[@]}"; do
+            run_id="${RUN_IDS[$workflow]:-not-found}"
+            conclusion="${RUN_CONCLUSIONS[$workflow]}"
+
+            echo "| $workflow | $run_id | $conclusion |" \
+              >> validation-results/summary.md
+
+            if [[ "$conclusion" != "success" ]]; then
+              failed=1
+            fi
+
+            if [[ "$run_id" != "not-found" ]]; then
+              echo "$workflow,$run_id,$conclusion" \
+                >> validation-results/runs.csv
+            fi
+          done
+
+          cat validation-results/summary.md
+
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+
+      - name: Baixar artefatos de todos os testes
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.FIFA15_ACTIONS_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -Eeuo pipefail
+
+          mkdir -p validation-results/artifacts
+
+          if [[ ! -f validation-results/runs.csv ]]; then
+            echo "Nenhuma execucao foi localizada."
+            exit 0
+          fi
+
+          while IFS=',' read -r workflow run_id conclusion; do
+            [[ -n "$run_id" ]] || continue
+
+            folder="${workflow%.yml}"
+            destination="validation-results/artifacts/$folder"
+
+            mkdir -p "$destination"
+
+            echo "Baixando artefatos de $workflow - run $run_id"
+
+            if gh run download "$run_id" \
+              --repo "$GH_REPO" \
+              --dir "$destination"; then
+              echo "Download concluido: $workflow"
+            else
+              echo "AVISO: nenhum artefato baixado de $workflow"
+              echo "Download indisponivel ou sem artefatos." \
+                > "$destination/DOWNLOAD-WARNING.txt"
+            fi
+          done < validation-results/runs.csv
+
+      - name: Gerar relatorio final
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          mkdir -p validation-results
+
+          {
+            echo "# FIFA 15 - Diagnostico consolidado"
+            echo
+            echo "Data: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            echo
+            echo "## Resultado dos workflows"
+            echo
+
+            if [[ -f validation-results/summary.md ]]; then
+              cat validation-results/summary.md
+            else
+              echo "Relatorio de execucoes nao disponivel."
+            fi
+
+            echo
+            echo "## Artefatos coletados"
+            echo
+
+            find validation-results/artifacts \
+              -type f \
+              -printf '%P (%s bytes)\n' \
+              2>/dev/null | sort || true
+
+            echo
+            echo "## Limites desta validacao"
+            echo
+            echo "- Build aprovado nao comprova jogo funcional."
+            echo "- Testes de GPU real exigem dispositivo Android."
+            echo "- Testes de audio real exigem dispositivo Android."
+            echo "- Testes unitarios so comprovam o que foi implementado."
+            echo "- Workflows duplicados podem executar testes semelhantes."
+          } > validation-results/FINAL-REPORT.md
+
+          cat validation-results/FINAL-REPORT.md
+
+      - name: Publicar diagnosticos consolidados
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FIFA-15-Full-Validation-Report
+          path: validation-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Falhar se algum workflow falhou
+        if: always()
+        shell: bash
+        run: |
+          if [[ "${{ steps.wait.outputs.failed }}" != "0" ]]; then
+            echo "::error::Um ou mais workflows falharam ou nao foram encontrados."
+            exit 1
+          fi
+
+          echo "Todos os workflows terminaram com sucesso."
